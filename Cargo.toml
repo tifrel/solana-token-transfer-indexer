@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+bs58 = "0.5.1"
+confique = { version = "0.5.0", default-features = false }
+dotenvy = "0.15.7"
+futures-util = "0.3.34"
+helius-laserstream = "2.0.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml_ng = "0.10.0"
+tokio = "1.54.1"

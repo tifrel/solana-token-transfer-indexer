@@ -1,0 +1,95 @@
+#!/bin/sh
+# Exercise the hook on synthetic files without staging changes in the real repository.
+set -eu
+
+hook=$(CDPATH= cd "$(dirname "$0")" && pwd)/pre-commit
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-commit.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+mkdir "$tmp/bin" "$tmp/fixture"
+export FIXTURE_ROOT="$tmp/fixture" EXPECTED="$tmp/expected"
+export PATH="$tmp/bin:$PATH"
+
+cat > "$tmp/bin/git" <<'EOF'
+#!/bin/sh
+set -eu
+case "$1" in
+    rev-parse)
+        [ "$#" -eq 2 ] && [ "$2" = --show-toplevel ]
+        printf '%s\n' "$FIXTURE_ROOT"
+        ;;
+    add)
+        [ "$#" -eq 3 ] && [ "$2" = -- ] && [ "$3" = .env.example ]
+        cmp "$EXPECTED" "$FIXTURE_ROOT/.env.example"
+        : > "$FIXTURE_ROOT/staged"
+        ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/bin/git"
+
+# Check both generated contents and the hook's staging request.
+run_hook() {
+    rm -f "$FIXTURE_ROOT/staged"
+    sh "$hook"
+    [ -f "$FIXTURE_ROOT/staged" ]
+}
+
+# No local credentials: leave an existing example alone, or leave it absent.
+sh "$hook"
+[ ! -e "$FIXTURE_ROOT/.env.example" ]
+[ ! -e "$FIXTURE_ROOT/staged" ]
+printf '# Keep this\nONLY_EXAMPLE=public\n' > "$EXPECTED"
+cp "$EXPECTED" "$FIXTURE_ROOT/.env.example"
+sh "$hook"
+cmp "$EXPECTED" "$FIXTURE_ROOT/.env.example"
+[ ! -e "$FIXTURE_ROOT/staged" ]
+
+cat > "$FIXTURE_ROOT/.env.example" <<'EOF'
+# Keep defaults, comments, formatting, and example-only keys.
+KEEP=public-default # inline comment
+  export SPACED = documented
+ONLY_EXAMPLE=still-needed
+KEEP=second-default
+
+EOF
+cp "$FIXTURE_ROOT/.env.example" "$EXPECTED"
+cat >> "$EXPECTED" <<'EOF'
+NEW_KEY=
+_exported=
+EMPTY=
+EOF
+cat > "$FIXTURE_ROOT/.env" <<'EOF'
+# SECRET_COMMENT must not appear in the example.
+KEEP=SECRET_KEEP
+export SPACED = SECRET_SPACED
+  export NEW_KEY = SECRET_NEW
+NEW_KEY=SECRET_DUPLICATE
+  _exported = SECRET_EXPORTED
+EMPTY=
+export EMPTY=SECRET_EMPTY
+BAD-KEY=SECRET_INVALID
+9BAD=SECRET_INVALID
+export 9BAD=SECRET_INVALID
+NOT_AN_ASSIGNMENT
+EOF
+run_hook
+run_hook
+
+# Absent and empty examples both collect valid keys once, in source order.
+printf 'KEEP=\nSPACED=\nNEW_KEY=\n_exported=\nEMPTY=\n' > "$EXPECTED"
+rm "$FIXTURE_ROOT/.env.example"
+run_hook
+run_hook
+: > "$FIXTURE_ROOT/.env.example"
+run_hook
+run_hook
+
+# Empty input must not erase the example, and can create an empty template.
+: > "$FIXTURE_ROOT/.env"
+run_hook
+rm "$FIXTURE_ROOT/.env.example"
+: > "$EXPECTED"
+run_hook
+run_hook
+
+printf '%s\n' 'pre-commit regression tests passed'
