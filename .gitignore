@@ -1,1 +1,13 @@
+# Exclude local build output, credentials, and SQLite database/runtime files.
 /target/
+
+.env
+
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+TODO.md
