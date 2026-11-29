@@ -1,6 +1,6 @@
 //! Checks configuration and startup without reading local credentials or polling live streams.
 
-use super::{Config, ConfigLayer, init, test_support::DatabaseFile};
+use super::{Config, ConfigLayer, init_workers, test_support::DatabaseFile};
 use confique::{Config as _, Layer as _};
 
 /// Workers need a shared file, so absent, blank, and private in-memory databases are rejected.
@@ -11,6 +11,8 @@ fn database_path_is_required_and_must_be_a_nonblank_file_path() {
             api_key: Some("dummy-key".into()),
             endpoint: Some("https://example.invalid".into()),
             database_path: path.map(str::to_owned),
+            backfill_threshold: Some(123),
+            backfill_interval_default: Some(123),
             yaml: None,
         };
         let result = layer
@@ -28,6 +30,8 @@ fn application_config_does_not_require_an_environment_mint() {
             api_key: Some("dummy-key".into()),
             endpoint: Some("https://example.invalid".into()),
             database_path: Some("transfers.sqlite".into()),
+            backfill_threshold: Some(123),
+            backfill_interval_default: Some(123),
             yaml: None,
         })
         .load()
@@ -44,10 +48,14 @@ fn initialization_prepares_one_stream_per_registered_mint() {
         api_key: "dummy-key".into(),
         endpoint: "https://example.invalid".into(),
         database_path: file.path().to_owned(),
+        backfill_threshold: 123,
+        backfill_interval_default: 123,
         yaml: false,
     };
     {
-        let (database, workers) = init(&cfg).unwrap();
+        let database = crate::database::Database::open(file.path()).unwrap();
+        database.initialize().unwrap();
+        let workers = init_workers(&cfg, &database, 123).unwrap();
         let mints = database.mints().unwrap();
 
         assert_eq!(
@@ -63,6 +71,37 @@ fn initialization_prepares_one_stream_per_registered_mint() {
     }
 }
 
+/// Both slot settings must be supplied; zero is allowed for an exact-head streaming window or start.
+#[test]
+fn backfill_slot_settings_are_required_without_implicit_defaults() {
+    for (threshold, interval) in [(None, Some(100)), (Some(100), None)] {
+        let result = Config::builder()
+            .layer(ConfigLayer {
+                api_key: Some("dummy-key".into()),
+                endpoint: Some("https://example.invalid".into()),
+                database_path: Some("transfers.sqlite".into()),
+                backfill_threshold: threshold,
+                backfill_interval_default: interval,
+                yaml: None,
+            })
+            .load();
+        assert!(result.is_err());
+    }
+    let cfg = Config::builder()
+        .layer(ConfigLayer {
+            api_key: Some("dummy-key".into()),
+            endpoint: Some("https://example.invalid".into()),
+            database_path: Some("transfers.sqlite".into()),
+            backfill_threshold: Some(0),
+            backfill_interval_default: Some(0),
+            yaml: None,
+        })
+        .load()
+        .unwrap();
+    assert_eq!(cfg.backfill_threshold, 0);
+    assert_eq!(cfg.backfill_interval_default, 0);
+}
+
 /// Normalized YAML is an explicit opt-in rather than the default logging format.
 #[test]
 fn yaml_output_can_be_explicitly_enabled() {
@@ -71,6 +110,8 @@ fn yaml_output_can_be_explicitly_enabled() {
             api_key: Some("dummy-key".into()),
             endpoint: Some("https://example.invalid".into()),
             database_path: Some("transfers.sqlite".into()),
+            backfill_threshold: Some(123),
+            backfill_interval_default: Some(123),
             yaml: Some(true),
         })
         .load()

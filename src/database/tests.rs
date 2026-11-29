@@ -146,6 +146,124 @@ fn known_metadata_is_required_and_progress_is_initially_unset() -> Result<()> {
     Ok(())
 }
 
+/// A replay boundary is not completed indexing, and later proposals cannot replace it.
+#[test]
+fn initialize_start_slot_sets_only_missing_boundary() -> Result<()> {
+    let database = database()?;
+    for proposed in [100, 0, 50, 200] {
+        assert_eq!(database.initialize_start_slot("mint", proposed)?, 100);
+    }
+    assert_eq!(database.mint("mint")?.unwrap().last_indexed_slot, Some(100));
+    let markers: (Option<i64>, Option<String>, Option<String>) = database.connection.query_row(
+        "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(markers, (None, None, None));
+    assert_eq!(transfer_count(&database)?, 0);
+    Ok(())
+}
+
+/// Existing checkpoints, including zero, retain all completion markers.
+#[test]
+fn initialize_start_slot_preserves_completed_progress() -> Result<()> {
+    for slot in [0, 300] {
+        let database = database()?;
+        database.record_slot("mint", slot)?;
+        database.connection.execute(
+            "UPDATE mints SET first_indexed_at = '2020-01-01', last_indexed_at = '2020-01-02'
+             WHERE address = 'mint'",
+            [],
+        )?;
+        for proposed in [100, 400] {
+            assert_eq!(database.initialize_start_slot("mint", proposed)?, slot);
+        }
+        assert_eq!(
+            database.mint("mint")?.unwrap().last_indexed_slot,
+            Some(slot)
+        );
+        let markers: (i64, String, String) = database.connection.query_row(
+            "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(
+            markers,
+            (slot as i64, "2020-01-01".into(), "2020-01-02".into())
+        );
+    }
+    Ok(())
+}
+
+/// Invalid startup input must not create registry entries or alter progress.
+#[test]
+fn initialize_start_slot_rejects_unknown_mint_and_overflow_without_mutation() -> Result<()> {
+    let database = database()?;
+    let before = database.mints()?;
+    let error = database.initialize_start_slot("unknown", 100).unwrap_err();
+    assert_eq!(error.to_string(), "unregistered mint unknown");
+    assert_eq!(database.mints()?, before);
+
+    let mut progress = database.connection.prepare(
+        "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at
+         FROM mints WHERE address = 'mint'",
+    )?;
+    for boundary in [None, Some(0_i64), Some(100)] {
+        database.connection.execute(
+            "UPDATE mints SET last_indexed_slot = ?1 WHERE address = 'mint'",
+            [boundary],
+        )?;
+        for proposed in [i64::MAX as u64 + 1, u64::MAX] {
+            let error = database
+                .initialize_start_slot("mint", proposed)
+                .unwrap_err();
+            assert!(error.to_string().contains("exceeds SQLite INTEGER maximum"));
+            let stored: (Option<i64>, Option<String>, Option<i64>, Option<String>) = progress
+                .query_row([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?;
+            assert_eq!(stored, (None, None, boundary, None));
+        }
+    }
+    Ok(())
+}
+
+/// Racing initializers must both return the first stored boundary, not their own proposals.
+#[test]
+fn initialize_start_slot_preserves_concurrently_initialized_boundary() -> Result<()> {
+    let file = DatabaseFile::new();
+    {
+        let database = Database::open(file.path())?;
+        database.initialize()?;
+        add_mint(&database, "mint", "Test token")?;
+    }
+    let barrier = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = [100, 200]
+        .into_iter()
+        .map(|proposed| {
+            let path = file.path().to_owned();
+            let barrier = Arc::clone(&barrier);
+            thread::spawn(move || -> Result<u64> {
+                let opened = Database::open(&path);
+                barrier.wait();
+                opened?.initialize_start_slot("mint", proposed)
+            })
+        })
+        .collect();
+    let stored = Database::open(file.path())?;
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("database worker panicked"))
+        .collect::<Result<_>>()?;
+    assert!([100, 200].contains(&results[0]));
+    assert_eq!(results[0], results[1]);
+    assert_eq!(
+        stored.mint("mint")?.unwrap().last_indexed_slot,
+        Some(results[0])
+    );
+    Ok(())
+}
+
 /// Repeated startup preserves edits to whichever mints are currently seeded.
 #[test]
 fn seeding_preserves_existing_metadata_and_progress() -> Result<()> {

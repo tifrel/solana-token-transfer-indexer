@@ -1,4 +1,4 @@
-//! Initializes and consumes one finalized mint subscription with its own database connection.
+//! Initializes a mint's replay boundary, then selects historical catch-up or finalized streaming.
 
 use futures_util::{StreamExt, stream::BoxStream};
 use helius_laserstream::{
@@ -22,18 +22,28 @@ pub struct MintIndexerWorker {
     database: Database,
     mint: Mint,
     stream: BoxStream<'static, std::result::Result<SubscribeUpdate, LaserstreamError>>,
+    current_slot: u64,
+    backfill_threshold: u64,
 }
 
 impl MintIndexerWorker {
-    /// Prepare resources for a loaded mint; the SDK connects when the stream is polled.
-    pub fn init(cfg: &crate::Config, mint: Mint) -> crate::Result<Self> {
+    /// Persist a missing starting boundary and prepare a stream; the SDK connects only when polled.
+    pub fn init(cfg: &crate::Config, mut mint: Mint, current_slot: u64) -> crate::Result<Self> {
         let database = Database::open(&cfg.database_path)?;
+        if mint.last_indexed_slot.is_none() {
+            mint.last_indexed_slot = Some(database.initialize_start_slot(
+                &mint.address,
+                current_slot - cfg.backfill_interval_default,
+            )?);
+        }
         let config = LaserstreamConfig::new(cfg.endpoint.clone(), cfg.api_key.clone());
         let (stream, _handle) = subscribe(config, subscription_request(&mint));
         Ok(Self {
             database,
             mint,
             stream: stream.boxed(),
+            current_slot,
+            backfill_threshold: cfg.backfill_threshold,
         })
     }
 
@@ -80,8 +90,37 @@ impl MintIndexerWorker {
         Ok(())
     }
 
-    /// Consume the prepared stream and attach the mint address to stream or processing errors.
+    /// A slot exactly at the threshold can be replayed by LaserStream; older history needs backfill.
+    fn needs_backfill(&self) -> bool {
+        self.current_slot.saturating_sub(
+            self.mint
+                .last_indexed_slot
+                .expect("starting slot initialized"),
+        ) > self.backfill_threshold
+    }
+
+    /// Placeholder for one historical batch, never a successful no-op that skips history.
+    async fn backfill_batch(&mut self, through_slot: u64) -> crate::Result<()> {
+        // TODO: normalize finalized historical transactions to SubscribeUpdateTransaction and reuse
+        // self.process. Checkpoint only completed ranges, including ranges with no transfers.
+        // Refresh current_slot after each batch and rebuild the stream from the new inclusive boundary.
+        Err(format!(
+            "historical backfill is not implemented (slots {}..={through_slot})",
+            self.mint
+                .last_indexed_slot
+                .expect("starting slot initialized"),
+        )
+        .into())
+    }
+
+    /// Catch up iteratively before polling the prepared stream; errors retain the mint address.
     pub async fn run(mut self, yaml: bool) -> crate::Result<()> {
+        while self.needs_backfill() {
+            let through_slot = self.current_slot.saturating_sub(self.backfill_threshold);
+            self.backfill_batch(through_slot)
+                .await
+                .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
+        }
         while let Some(update) = self.stream.next().await {
             tokio::task::block_in_place(|| self.handle_update(update?, yaml))
                 .map_err(|error| format!("mint {}: {error}", self.mint.address))?;

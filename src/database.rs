@@ -2,7 +2,7 @@
 
 use std::{io, time::Duration};
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{
     Result,
@@ -39,6 +39,22 @@ impl Database {
         )?;
         let mints = statement.query_map([], read_mint)?;
         Ok(mints.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Set a missing replay boundary.
+    pub fn initialize_start_slot(&self, mint_address: &str, proposed_slot: u64) -> Result<u64> {
+        let slot = sqlite_integer(proposed_slot, "start slot")?;
+        let stored: i64 = self
+            .connection
+            .query_row(
+                "UPDATE mints SET last_indexed_slot = COALESCE(last_indexed_slot, ?2)
+                 WHERE address = ?1 RETURNING last_indexed_slot",
+                params![mint_address, slot],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| invalid_data(format!("unregistered mint {mint_address}")))?;
+        Ok(stored as u64)
     }
 
     /// Commit transfers and indexing progress atomically, including successful empty batches.

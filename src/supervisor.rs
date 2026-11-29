@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use helius_laserstream::{LaserstreamClient, grpc::CommitmentLevel};
 use tokio::task::{AbortHandle, JoinSet};
 
 use crate::{Config, Result, database::Database, indexer::MintIndexerWorker, model::Mint};
@@ -13,6 +14,7 @@ pub async fn run(
     database: Database,
     workers: Vec<MintIndexerWorker>,
     cfg: Config,
+    client: LaserstreamClient,
 ) -> crate::Result<()> {
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
@@ -34,7 +36,16 @@ pub async fn run(
                 continue;
             }
         };
-        tokio::task::block_in_place(|| reconcile(mints, &cfg, &mut tasks, &mut active));
+        let current_slot = match client.get_slot(Some(CommitmentLevel::Finalized)).await {
+            Ok(response) => response.slot,
+            Err(error) => {
+                eprintln!("Could not read the finalized slot: {error}");
+                continue;
+            }
+        };
+        tokio::task::block_in_place(|| {
+            reconcile(mints, &cfg, current_slot, &mut tasks, &mut active)
+        });
     }
 }
 
@@ -42,6 +53,7 @@ pub async fn run(
 fn reconcile(
     mints: Vec<Mint>,
     cfg: &Config,
+    current_slot: u64,
     tasks: &mut JoinSet<Result<()>>,
     active: &mut HashMap<String, AbortHandle>,
 ) {
@@ -69,7 +81,7 @@ fn reconcile(
             continue;
         }
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint) {
+        match MintIndexerWorker::init(cfg, mint, current_slot) {
             Ok(worker) => {
                 active.insert(address, tasks.spawn(worker.run(cfg.yaml)));
             }

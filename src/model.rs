@@ -7,7 +7,7 @@ pub struct Mint {
     pub name: String,
     pub decimals: u8,
     pub standard: TokenStandard,
-    /// Last successfully processed slot, including updates with no transfers; absent starts live.
+    /// Inclusive replay boundary; absent is initialized from the configured default lookback.
     pub last_indexed_slot: Option<u64>,
 }
 
