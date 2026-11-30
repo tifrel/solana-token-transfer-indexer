@@ -1359,6 +1359,9 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "solana-transaction",
+ "solana-transaction-status-client-types",
+ "spl-token-2022-interface",
  "tokio",
 ]
 

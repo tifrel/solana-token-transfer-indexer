@@ -13,35 +13,38 @@ use helius_laserstream::{
     grpc::SubscribeUpdateTransaction,
     solana::storage::confirmed_block::{InnerInstruction, TokenBalance},
 };
+use spl_token_2022_interface::{
+    extension::transfer_fee::instruction::TransferFeeInstruction, instruction::TokenInstruction,
+};
 
 use crate::{
     Result,
-    model::{Mint, TokenStandard, TransactionTransfers, Transfer, TransferType},
+    model::{Mint, TokenStandard, Transfer, TransferType},
 };
 
 const SPL_TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const TOKEN_2022: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
-/// Extract this mint's public transfers; votes and failed transactions return `None`.
+/// Extract this mint's public transfers; votes and failed transactions return an empty vector.
 /// Successful transactions may have no matching transfers. Mint properties come from
 /// the registry; account ownership comes from pre/post balance snapshots.
 pub fn extract_transfers(
     update: &SubscribeUpdateTransaction,
     mint: &Mint,
-) -> Result<Option<TransactionTransfers>> {
+) -> Result<Vec<Transfer>> {
     let info = update
         .transaction
         .as_ref()
         .ok_or("missing transaction info")?;
     if info.is_vote {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let meta = info
         .meta
         .as_ref()
         .ok_or("missing transaction meta; success cannot be established")?;
     if meta.err.is_some() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let message = info
         .transaction
@@ -107,7 +110,11 @@ pub fn extract_transfers(
         }
     }
 
+    let signature = bs58::encode(&info.signature).into_string();
     let decoder = Decoder {
+        slot: update.slot,
+        signature,
+        transaction_index: info.index,
         keys: &keys,
         balances: &balances,
         watched_mint: mint,
@@ -148,16 +155,14 @@ pub fn extract_transfers(
             }
         }
     }
-    Ok(Some(TransactionTransfers {
-        slot: update.slot,
-        signature: bs58::encode(&info.signature).into_string(),
-        transaction_index: info.index,
-        transfers,
-    }))
+    Ok(transfers)
 }
 
 /// Reuses resolved account keys and balance snapshots across a transaction's instructions.
 struct Decoder<'a> {
+    slot: u64,
+    signature: String,
+    transaction_index: u64,
     keys: &'a [String],
     balances: &'a [[Option<&'a TokenBalance>; 2]],
     watched_mint: &'a Mint,
@@ -192,7 +197,7 @@ impl Decoder<'_> {
         };
         // instruction.accounts contains key indexes, not public keys:
         // Transfer: [source, destination, authority]; checked: [source, mint, destination, authority].
-        let checked = parsed.decimals.is_some();
+        let checked = parsed.transfer_type != TransferType::Transfer;
         let source_index = usize::from(accounts[0]);
         let destination_index = usize::from(accounts[if checked { 2 } else { 1 }]);
         let source_rows = &self.balances[source_index];
@@ -227,20 +232,14 @@ impl Decoder<'_> {
                 self.watched_mint.standard
             ).into());
         }
-        if let Some(decimals) = parsed.decimals {
-            if decimals != self.watched_mint.decimals {
-                return Err(format!(
-                    "checked transfer decimals do not match registered mint: expected {}, received {}",
-                    self.watched_mint.decimals, decimals
-                )
-                .into());
-            }
-        }
         let source_owner = resolve_metadata(source_rows, mint, program)
             .map_err(|error| format!("source {}: {error}", self.keys[source_index]))?;
         let destination_owner = resolve_metadata(destination_rows, mint, program)
             .map_err(|error| format!("destination {}: {error}", self.keys[destination_index]))?;
         Ok(Some(Transfer {
+            slot: self.slot,
+            signature: self.signature.clone(),
+            transaction_index: self.transaction_index,
             transfer_type: parsed.transfer_type,
             instruction_index,
             inner_instruction_index,
@@ -255,11 +254,10 @@ impl Decoder<'_> {
     }
 }
 
-/// Instruction values only; decimals are present for checked transfers, fees only when explicit.
+/// Instruction values only; fees are present only when explicit.
 struct ParsedTransfer {
     transfer_type: TransferType,
     amount: u64,
-    decimals: Option<u8>,
     fee: Option<u64>,
 }
 
@@ -272,13 +270,24 @@ fn parse_transfer_data(
     let tag = *data
         .first()
         .ok_or("token instruction has no discriminator")?;
-    // Byte layouts: [3, amount:u64], [12, amount:u64, decimals:u8],
-    // or Token-2022 [26, 1, amount:u64, decimals:u8, fee:u64]; integers are little-endian.
-    let (minimum_data_len, amount_offset, transfer_type) = match tag {
-        3 => (9, 1, TransferType::Transfer),
-        12 => (10, 1, TransferType::TransferChecked),
+    // Whitelist before unpacking: unsupported instructions are ignored even if malformed.
+    // Both programs share the public Transfer and TransferChecked layouts.
+    let (transfer_type, amount, fee) = match tag {
+        3 | 12 => match TokenInstruction::unpack(data)? {
+            #[allow(deprecated)]
+            TokenInstruction::Transfer { amount } => (TransferType::Transfer, amount, None),
+            TokenInstruction::TransferChecked { amount, .. } => {
+                (TransferType::TransferChecked, amount, None)
+            }
+            _ => unreachable!(),
+        },
         26 if standard == TokenStandard::Token2022 => match data.get(1) {
-            Some(1) => (19, 2, TransferType::TransferCheckedWithFee),
+            Some(1) => match TransferFeeInstruction::unpack(&data[1..])? {
+                TransferFeeInstruction::TransferCheckedWithFee { amount, fee, .. } => {
+                    (TransferType::TransferCheckedWithFee, amount, Some(fee))
+                }
+                _ => unreachable!(),
+            },
             Some(_) => return Ok(None),
             None => {
                 return Err("TransferFeeExtension is missing its sub-discriminator".into());
@@ -286,35 +295,24 @@ fn parse_transfer_data(
         },
         _ => return Ok(None),
     };
-    let checked = tag != 3;
-    let minimum_accounts = if checked { 4 } else { 3 };
+    let minimum_accounts = if transfer_type == TransferType::Transfer {
+        3
+    } else {
+        4
+    };
     // Token unpackers permit trailing bytes; multisig and hooks allow extra accounts.
-    if data.len() < minimum_data_len {
-        return Err(format!(
-            "token transfer tag {tag} requires at least {minimum_data_len} data bytes, received {}",
-            data.len()
-        )
-        .into());
-    }
     if account_count < minimum_accounts {
         return Err(format!(
             "token transfer tag {tag} requires at least {minimum_accounts} accounts, received {account_count}"
         )
         .into());
     }
-    let amount = u64::from_le_bytes(data[amount_offset..amount_offset + 8].try_into()?);
-    let fee = if tag == 26 {
-        Some(u64::from_le_bytes(data[11..19].try_into()?))
-    } else {
-        None
-    };
     if fee.is_some_and(|fee| fee > amount) {
         return Err("explicit expected transfer fee exceeds gross amount".into());
     }
     Ok(Some(ParsedTransfer {
         transfer_type,
         amount,
-        decimals: checked.then(|| data[amount_offset + 8]),
         fee,
     }))
 }

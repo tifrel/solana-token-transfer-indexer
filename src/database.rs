@@ -1,12 +1,12 @@
-//! Stores finalized transfers and checkpoints completed slots separately.
+//! Stores finalized transfers and checkpoints completed slots.
 
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{
     Result,
-    model::{Mint, TokenStandard, TransactionTransfers, TransferType},
+    model::{Mint, TokenStandard, Transfer, TransferType},
 };
 
 /// A worker's SQLite connection; blocking operations run outside async executor threads.
@@ -16,6 +16,7 @@ pub struct Database {
 
 impl Database {
     /// Open a worker connection with foreign keys and contention handling, without running setup.
+    // TODO: converge open and initialize functions
     pub fn open(path: &str) -> Result<Self> {
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -32,7 +33,8 @@ impl Database {
     }
 
     /// Load registry metadata and each mint's persisted last indexed slot.
-    pub fn mints(&self) -> Result<Vec<Mint>> {
+    // TODO: consistent names. read_mints, read_mint, update_start_slot, write_transfers (instead of persist_transaction), update_slot
+    pub fn mints(&self) -> Result<Vec<(Mint, Option<u64>)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT address, name, decimals, standard, last_indexed_slot
              FROM mints ORDER BY address",
@@ -43,7 +45,7 @@ impl Database {
 
     /// Set a missing replay boundary.
     pub fn initialize_start_slot(&self, mint_address: &str, proposed_slot: u64) -> Result<u64> {
-        let slot = sqlite_integer(proposed_slot, "start slot")?;
+        let slot = i64::try_from(proposed_slot)?;
         let stored: i64 = self
             .connection
             .query_row(
@@ -53,38 +55,21 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?
-            .ok_or_else(|| invalid_data(format!("unregistered mint {mint_address}")))?;
+            .ok_or_else(|| format!("unregistered mint {mint_address}"))?;
         Ok(stored as u64)
     }
 
-    /// Commit a transaction's transfers atomically without changing its mint's slot checkpoint.
+    /// Atomically commit a transfer batch.
     /// Replay preserves existing transfer rows.
-    pub fn persist_transaction(
-        &mut self,
-        mint_address: &str,
-        transaction: &TransactionTransfers,
-    ) -> Result<()> {
-        let slot = sqlite_integer(transaction.slot, "transaction slot")?;
-        let transaction_index = sqlite_integer(transaction.transaction_index, "transaction index")?;
-        if let Some(transfer) = transaction
-            .transfers
-            .iter()
-            .find(|transfer| transfer.mint != mint_address)
-        {
-            return Err(invalid_data(format!(
-                "transaction for mint {mint_address} contains a transfer for mint {}",
-                transfer.mint,
-            ))
-            .into());
-        }
-
-        if transaction.transfers.is_empty() {
+    pub fn write_transfers(&mut self, transfers: &[Transfer]) -> Result<()> {
+        if transfers.is_empty() {
             return Ok(());
         }
         let write = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
+            // FIXME: on conflict do nothing? on conflict do update FFS.
             let mut insert = write.prepare_cached(
                 "INSERT INTO transfers (
                     slot_id, mint, source, destination, source_owner, destination_owner,
@@ -94,18 +79,18 @@ impl Database {
                  ON CONFLICT(slot_id, signature, instruction_index, inner_instruction_index) DO NOTHING",
             )?;
 
-            for transfer in &transaction.transfers {
+            for transfer in transfers {
                 insert.execute(params![
-                    slot,
-                    mint_address,
+                    i64::try_from(transfer.slot)?,
+                    transfer.mint,
                     transfer.source,
                     transfer.destination,
                     transfer.source_owner,
                     transfer.destination_owner,
                     transfer.amount.to_string(),
                     transfer.fee.map(|fee| fee.to_string()),
-                    transaction.signature,
-                    transaction_index,
+                    transfer.signature,
+                    i64::try_from(transfer.transaction_index)?,
                     i64::from(transfer.instruction_index),
                     transfer.inner_instruction_index.map_or(-1, i64::from),
                     match transfer.transfer_type {
@@ -123,7 +108,7 @@ impl Database {
 
     /// Advance progress only for finalized slot notifications or completed historical blocks/ranges.
     pub fn record_slot(&self, mint_address: &str, slot: u64) -> Result<()> {
-        let slot = sqlite_integer(slot, "finalized slot")?;
+        let slot = i64::try_from(slot)?;
         let updated = self.connection.execute(
             "UPDATE mints SET
                 first_indexed_slot = COALESCE(first_indexed_slot, ?2),
@@ -134,47 +119,33 @@ impl Database {
             params![mint_address, slot],
         )?;
         if updated == 0 {
-            return Err(invalid_data(format!("unregistered mint {mint_address}")).into());
+            return Err(format!("unregistered mint {mint_address}").into());
         }
         Ok(())
     }
 }
 
 /// Convert registry query results into the fixed metadata and replay slot used by a worker.
-fn read_mint(row: &rusqlite::Row<'_>) -> rusqlite::Result<Mint> {
-    Ok(Mint {
-        address: row.get(0)?,
-        name: row.get(1)?,
-        decimals: row.get(2)?,
-        standard: match row.get::<_, String>(3)?.as_str() {
-            "spl" => TokenStandard::Spl,
-            "token-2022" => TokenStandard::Token2022,
-            value => {
-                return Err(rusqlite::Error::FromSqlConversionFailure(
-                    3,
-                    rusqlite::types::Type::Text,
-                    Box::new(invalid_data(format!("unknown token standard {value}"))),
-                ));
-            }
+fn read_mint(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Mint, Option<u64>)> {
+    Ok((
+        Mint {
+            address: row.get(0)?,
+            name: row.get(1)?,
+            decimals: row.get(2)?,
+            standard: match row.get::<_, String>(3)?.as_str() {
+                "spl" => TokenStandard::Spl,
+                "token-2022" => TokenStandard::Token2022,
+                value => {
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        3,
+                        rusqlite::types::Type::Text,
+                        format!("unknown token standard {value}").into(),
+                    ));
+                }
+            },
         },
-        last_indexed_slot: row.get::<_, Option<i64>>(4)?.map(|slot| slot as u64),
-    })
-}
-
-/// Give malformed storage input a consistent data-error category.
-fn invalid_data(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
-
-/// Reject unsigned slot or index values that would lose precision in SQLite INTEGER columns.
-fn sqlite_integer(value: u64, field: &str) -> Result<i64> {
-    i64::try_from(value).map_err(|_| {
-        invalid_data(format!(
-            "{field} {value} exceeds SQLite INTEGER maximum {}",
-            i64::MAX,
-        ))
-        .into()
-    })
+        row.get::<_, Option<i64>>(4)?.map(|slot| slot as u64),
+    ))
 }
 
 #[cfg(test)]

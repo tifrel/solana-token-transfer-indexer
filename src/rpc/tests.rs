@@ -11,6 +11,17 @@ use serde_json::{Value, json};
 
 use super::RpcClient;
 
+/// Supply the block envelope required by the SDK while keeping each test's transactions explicit.
+pub(crate) fn block(transactions: Vec<Value>) -> Value {
+    json!({
+        "previousBlockhash": "11111111111111111111111111111111",
+        "blockhash": "11111111111111111111111111111111",
+        "parentSlot": 0,
+        "blockTime": null,
+        "transactions": transactions
+    })
+}
+
 /// Serve exactly these JSON responses, returning captured request bodies on join.
 pub(crate) fn serve(responses: Vec<Value>) -> (String, JoinHandle<Vec<Value>>) {
     serve_http(
@@ -162,10 +173,16 @@ async fn finalized_requests_and_results() {
         json!({ "jsonrpc": "2.0", "id": 1, "result": 123 }),
         json!({ "jsonrpc": "2.0", "id": 1, "result": [100, 102] }),
         json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "previousBlockhash": "11111111111111111111111111111111",
+            "blockhash": "11111111111111111111111111111111",
+            "parentSlot": 101,
             "blockTime": 1_700_000_000,
             "transactions": [{
                 "transaction": { "signatures": [], "message": {
-                    "accountKeys": [], "instructions": []
+                    "accountKeys": [], "instructions": [],
+                    "header": {"numRequiredSignatures": 0,
+                        "numReadonlySignedAccounts": 0, "numReadonlyUnsignedAccounts": 0},
+                    "recentBlockhash": "11111111111111111111111111111111"
                 } },
                 "meta": null,
                 "version": 1
@@ -177,7 +194,7 @@ async fn finalized_requests_and_results() {
     assert_eq!(rpc.get_blocks(100, 199).await.unwrap(), vec![100, 102]);
     let block = rpc.clone().get_block(102).await.unwrap();
 
-    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.transactions.unwrap().len(), 1);
     assert_eq!(
         server.join().unwrap(),
         vec![
@@ -219,19 +236,24 @@ async fn independent_clients_share_request_pacing() {
 fn yaml_prints_raw_http_responses_before_decoding() {
     let responses = vec![
         json!({"jsonrpc": "2.0", "id": 1, "providerExtension": {"unmodeled": true},
-            "result": {"blockhash": "original-blockhash", "transactions": [{
+            "result": {"previousBlockhash": "original-previous-blockhash", "parentSlot": 122,
+                "blockhash": "original-blockhash", "transactions": [{
                 "version": 0,
                 "transaction": {"signatures": ["original-signature"], "message": {
-                    "accountKeys": [], "instructions": [], "recentBlockhash": "original-hash"
+                    "accountKeys": [], "instructions": [], "recentBlockhash": "original-hash",
+                    "header": {"numRequiredSignatures": 1,
+                        "numReadonlySignedAccounts": 0, "numReadonlyUnsignedAccounts": 0}
                 }},
                 "meta": {
-                    "err": null, "logMessages": ["unmodeled original log"],
+                    "err": null, "status": {"Ok": null}, "fee": 0,
+                    "preBalances": [], "postBalances": [],
+                    "logMessages": ["unmodeled original log"],
                     "preTokenBalances": [{"accountIndex": 1, "mint": "original-mint",
                         "uiTokenAmount": {"amount": "18446744073709551615", "decimals": 9,
-                            "uiAmountString": "18446744073.709551615"}}],
+                            "uiAmount": null, "uiAmountString": "18446744073.709551615"}}],
                     "postTokenBalances": [{"accountIndex": 1, "mint": "original-mint",
                         "uiTokenAmount": {"amount": "18446744073709428159", "decimals": 9,
-                            "uiAmountString": "18446744073.709428159"}}]
+                            "uiAmount": null, "uiAmountString": "18446744073.709428159"}}]
                 }
             }]}
         }),
@@ -301,13 +323,13 @@ fn yaml_prints_raw_http_responses_before_decoding() {
 async fn empty_results_and_nullable_block_time_are_valid() {
     let (endpoint, server) = serve(vec![
         json!({ "result": [] }),
-        json!({ "result": { "blockTime": null, "transactions": [] } }),
+        json!({ "result": block(vec![]) }),
     ]);
     let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
     assert!(rpc.get_blocks(100, 199).await.unwrap().is_empty());
     let block = rpc.get_block(102).await.unwrap();
 
-    assert!(block.transactions.is_empty());
+    assert!(block.transactions.unwrap().is_empty());
     assert_eq!(server.join().unwrap().len(), 2);
 }
 

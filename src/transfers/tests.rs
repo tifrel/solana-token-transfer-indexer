@@ -30,7 +30,6 @@ fn mint(program: &str) -> Mint {
             TOKEN_2022 => TokenStandard::Token2022,
             _ => panic!("unsupported fixture token program"),
         },
-        last_indexed_slot: None,
     }
 }
 
@@ -152,9 +151,9 @@ fn cpi_fixture(program: &str, tag: u8, amount: u64) -> SubscribeUpdateTransactio
     update
 }
 
-/// Unwrap extraction for fixtures expected to produce a successful normalized transaction.
-fn decode(update: &SubscribeUpdateTransaction, program: &str) -> TransactionTransfers {
-    extract_transfers(update, &mint(program)).unwrap().unwrap()
+/// Unwrap extraction for fixtures expected to decode successfully.
+fn decode(update: &SubscribeUpdateTransaction, program: &str) -> Vec<Transfer> {
+    extract_transfers(update, &mint(program)).unwrap()
 }
 
 /// Check that malformed fixtures fail with an actionable diagnostic fragment.
@@ -180,12 +179,12 @@ fn both_programs_and_all_supported_instruction_forms() {
     ] {
         let update = fixture(program, tag, 1_234_567);
         let result = decode(&update, program);
-        assert_eq!(result.slot, 123);
-        assert_eq!(result.transaction_index, 42);
-        assert_eq!(result.signature, bs58::encode([7; 64]).into_string());
         assert_eq!(
-            result.transfers,
+            result,
             vec![Transfer {
+                slot: 123,
+                signature: bs58::encode([7; 64]).into_string(),
+                transaction_index: 42,
                 transfer_type: match tag {
                     3 => TransferType::Transfer,
                     12 => TransferType::TransferChecked,
@@ -220,7 +219,7 @@ fn preserves_zero_and_max_u64_without_float_conversion() {
                     message(&mut update).instructions[0].data[11..19]
                         .copy_from_slice(&amount.to_le_bytes());
                 }
-                let transfer = decode(&update, program).transfers.remove(0);
+                let transfer = decode(&update, program).remove(0);
                 assert_eq!(transfer.amount, amount);
                 assert_eq!(transfer.fee, (tag == 26).then_some(amount));
             }
@@ -265,8 +264,13 @@ fn outer_and_nested_cpi_positions_are_distinct_without_deduplicating_transfers()
         },
     ];
 
-    let positions: Vec<_> = decode(&update, SPL_TOKEN)
-        .transfers
+    let transfers = decode(&update, SPL_TOKEN);
+    for transfer in &transfers {
+        assert_eq!(transfer.slot, 123);
+        assert_eq!(transfer.signature, bs58::encode([7; 64]).into_string());
+        assert_eq!(transfer.transaction_index, 42);
+    }
+    let positions: Vec<_> = transfers
         .iter()
         .map(|transfer| (transfer.instruction_index, transfer.inner_instruction_index))
         .collect();
@@ -311,8 +315,8 @@ fn loaded_addresses_are_static_then_writable_then_readonly_for_outer_and_cpi() {
     }];
 
     let result = decode(&update, TOKEN_2022);
-    assert_eq!(result.transfers.len(), 2);
-    for transfer in result.transfers {
+    assert_eq!(result.len(), 2);
+    for transfer in result {
         assert_eq!(transfer.source, address(11));
         assert_eq!(transfer.destination, address(13));
         assert_eq!(transfer.mint, address(12));
@@ -328,7 +332,7 @@ fn absent_owners_are_null_not_the_signer_or_delegate() {
         row.program_id.clear(); // Older metadata may omit the program id.
     }
     meta(&mut update).post_token_balances.clear();
-    let transfer = decode(&update, SPL_TOKEN).transfers.remove(0);
+    let transfer = decode(&update, SPL_TOKEN).remove(0);
     assert_eq!(transfer.source_owner, None);
     assert_eq!(transfer.destination_owner, None);
     assert_ne!(transfer.source, address(10));
@@ -344,7 +348,7 @@ fn created_destination_and_closed_source_use_both_snapshots() {
     meta(&mut update)
         .post_token_balances
         .retain(|row| row.account_index == 3);
-    let transfer = decode(&update, SPL_TOKEN).transfers.remove(0);
+    let transfer = decode(&update, SPL_TOKEN).remove(0);
     assert_eq!(transfer.source_owner, Some(address(21)));
     assert_eq!(transfer.destination_owner, Some(address(22)));
 }
@@ -371,7 +375,7 @@ fn unchecked_mint_can_come_from_either_endpoint_without_ui_token_amount() {
                 keep.retain(|row| row.account_index == available);
                 keep[0].ui_token_amount = None;
                 clear.clear();
-                let transfer = decode(&update, program).transfers.remove(0);
+                let transfer = decode(&update, program).remove(0);
                 assert_eq!(transfer.mint, address(12));
                 assert_eq!(transfer.amount, 5);
                 assert_eq!(transfer.source_owner, (available == 1).then(|| address(21)));
@@ -392,7 +396,7 @@ fn checked_instructions_need_no_balance_metadata_and_allow_extra_accounts() {
         meta(&mut update).pre_token_balances.clear();
         meta(&mut update).post_token_balances.clear();
         message(&mut update).instructions[0].accounts.extend([0, 5]);
-        let transfer = decode(&update, program).transfers.remove(0);
+        let transfer = decode(&update, program).remove(0);
         assert_eq!(transfer.source_owner, None);
         assert_eq!(transfer.destination_owner, None);
     }
@@ -404,7 +408,7 @@ fn owner_available_in_only_one_snapshot_is_used() {
     let mut update = fixture(SPL_TOKEN, 12, 5);
     meta(&mut update).pre_token_balances[0].owner.clear();
     meta(&mut update).post_token_balances[1].owner.clear();
-    let transfer = decode(&update, SPL_TOKEN).transfers.remove(0);
+    let transfer = decode(&update, SPL_TOKEN).remove(0);
     assert_eq!(transfer.source_owner, Some(address(21)));
     assert_eq!(transfer.destination_owner, Some(address(22)));
 }
@@ -425,7 +429,7 @@ fn valid_pre_post_owner_changes_preserve_transfers_and_pre_owners() {
                 data,
             });
             meta(&mut update).post_token_balances[0].owner = address(31);
-            let transfers = decode(&update, program).transfers;
+            let transfers = decode(&update, program);
             assert_eq!(transfers.len(), 1);
             assert_eq!(transfers[0].source_owner, Some(address(21)));
             assert_eq!(transfers[0].destination_owner, Some(address(22)));
@@ -442,31 +446,33 @@ fn votes_and_failures_skip_even_without_a_decodable_body() {
     info.transaction = None;
     info.meta = None;
     info.signature.clear();
-    assert_eq!(extract_transfers(&vote, &mint(SPL_TOKEN)).unwrap(), None);
+    assert!(
+        extract_transfers(&vote, &mint(SPL_TOKEN))
+            .unwrap()
+            .is_empty()
+    );
     let mut failed = fixture(SPL_TOKEN, 3, 5);
     meta(&mut failed).err = Some(TransactionError { err: vec![1] });
     let info = failed.transaction.as_mut().unwrap();
     info.transaction = None;
     info.signature.clear();
-    assert_eq!(extract_transfers(&failed, &mint(SPL_TOKEN)).unwrap(), None);
+    assert!(
+        extract_transfers(&failed, &mint(SPL_TOKEN))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Nonmatching instructions produce no transfers rather than fabricated token movements.
 #[test]
-fn unrelated_mints_programs_and_unsupported_kinds_keep_an_empty_checkpoint() {
+fn unrelated_mints_programs_and_unsupported_kinds_return_no_transfers() {
     let mut update = fixture(SPL_TOKEN, 3, 5);
     let mut unrelated = mint(TOKEN_2022);
     unrelated.address = address(99);
     unrelated.decimals = 9;
-    assert!(
-        extract_transfers(&update, &unrelated)
-            .unwrap()
-            .unwrap()
-            .transfers
-            .is_empty()
-    );
+    assert!(extract_transfers(&update, &unrelated).unwrap().is_empty());
     message(&mut update).instructions[0].program_id_index = 5;
-    assert!(decode(&update, SPL_TOKEN).transfers.is_empty());
+    assert!(decode(&update, SPL_TOKEN).is_empty());
     for (program, data) in [
         (SPL_TOKEN, vec![26, 1]),
         (SPL_TOKEN, vec![7]), // MintTo is not a transfer.
@@ -476,10 +482,10 @@ fn unrelated_mints_programs_and_unsupported_kinds_keep_an_empty_checkpoint() {
     ] {
         let mut update = fixture(program, 12, 5);
         message(&mut update).instructions[0].data = data;
-        assert!(decode(&update, program).transfers.is_empty());
+        assert!(decode(&update, program).is_empty());
     }
     message(&mut update).instructions.clear();
-    assert!(decode(&update, SPL_TOKEN).transfers.is_empty());
+    assert!(decode(&update, SPL_TOKEN).is_empty());
 }
 
 /// Successful transfer extraction still requires a transaction body, keys, and execution metadata.
@@ -557,32 +563,14 @@ fn payload_and_account_bounds_are_strict_for_every_form() {
     }
 }
 
-/// Layout errors precede account-count errors, which precede explicit-fee validation.
+/// Fee transfers require a complete payload, enough accounts, and a fee within the amount.
 #[test]
-fn parser_preserves_layout_account_and_fee_error_precedence() {
+fn parser_rejects_invalid_fee_transfers() {
     let data = payload(26, 6); // The fixture's explicit fee is 7.
-    for (bytes, account_count, expected) in [
-        (
-            &data[..18],
-            0,
-            "token transfer tag 26 requires at least 19 data bytes, received 18",
-        ),
-        (
-            data.as_slice(),
-            0,
-            "token transfer tag 26 requires at least 4 accounts, received 0",
-        ),
-        (
-            data.as_slice(),
-            4,
-            "explicit expected transfer fee exceeds gross amount",
-        ),
-    ] {
-        let error = parse_transfer_data(bytes, TokenStandard::Token2022, account_count)
-            .err()
-            .expect("invalid layout must fail");
-        assert_eq!(error.to_string(), expected);
+    for (bytes, account_count) in [(&data[..18], 4), (data.as_slice(), 0), (data.as_slice(), 4)] {
+        assert!(parse_transfer_data(bytes, TokenStandard::Token2022, account_count).is_err());
     }
+    assert!(parse_transfer_data(&payload(26, 7), TokenStandard::Token2022, 4).is_ok());
 }
 
 /// Inner-instruction failures must identify both execution coordinates for diagnosis.
@@ -669,9 +657,9 @@ fn checked_mint_must_match_available_balances() {
     }
 }
 
-/// Checked decimal validation uses the registered mint even when no balance amounts are supplied.
+/// Successful runtime execution establishes checked decimals, not the registry's display metadata.
 #[test]
-fn checked_decimals_must_match_registry_without_balance_metadata() {
+fn checked_decimals_mismatch_preserves_transfers_and_classification_without_balance_metadata() {
     for (program, tag) in [(SPL_TOKEN, 12), (TOKEN_2022, 12), (TOKEN_2022, 26)] {
         for inner in [false, true] {
             let mut update = if inner {
@@ -683,11 +671,18 @@ fn checked_decimals_must_match_registry_without_balance_metadata() {
             meta(&mut update).post_token_balances.clear();
             let mut registered = mint(program);
             registered.decimals = 9;
-            let error = extract_transfers(&update, &registered)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("decimals do not match registered mint: expected 9, received 6")
+            let expected = decode(&update, program);
+            let result = extract_transfers(&update, &registered).unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].amount, 100);
+            assert_eq!(
+                result[0].transfer_type,
+                if tag == 26 {
+                    TransferType::TransferCheckedWithFee
+                } else {
+                    TransferType::TransferChecked
+                }
             );
             let data = if inner {
                 &mut meta(&mut update).inner_instructions[0].instructions[0].data
@@ -695,9 +690,7 @@ fn checked_decimals_must_match_registry_without_balance_metadata() {
                 &mut message(&mut update).instructions[0].data
             };
             data[if tag == 26 { 10 } else { 9 }] = registered.decimals;
-            let result = extract_transfers(&update, &registered).unwrap().unwrap();
-            assert_eq!(result.transfers.len(), 1);
-            assert_eq!(result.transfers[0].amount, 100);
+            assert_eq!(extract_transfers(&update, &registered).unwrap(), expected);
             assert_eq!(registered.decimals, 9);
         }
     }
@@ -788,7 +781,7 @@ fn successful_cpis_do_not_require_logs_even_when_runtime_logging_is_truncated() 
         (TOKEN_2022, 12),
         (TOKEN_2022, 26),
     ] {
-        let mut expected = decode(&fixture(program, tag, 100), program).transfers;
+        let mut expected = decode(&fixture(program, tag, 100), program);
         expected[0].inner_instruction_index = Some(0);
         for (logs_none, logs) in [
             (true, vec![]),
@@ -806,11 +799,7 @@ fn successful_cpis_do_not_require_logs_even_when_runtime_logging_is_truncated() 
             let mut update = cpi_fixture(program, tag, 100);
             meta(&mut update).log_messages_none = logs_none;
             meta(&mut update).log_messages = logs;
-            assert_eq!(
-                decode(&update, program).transfers,
-                expected,
-                "{program} tag {tag}"
-            );
+            assert_eq!(decode(&update, program), expected, "{program} tag {tag}");
         }
     }
 }
@@ -840,7 +829,6 @@ fn successful_nested_cpis_preserve_positions_without_execution_logs() {
     meta(&mut update).log_messages_none = true;
     assert_eq!(
         decode(&update, TOKEN_2022)
-            .transfers
             .iter()
             .map(|transfer| (transfer.inner_instruction_index, transfer.amount))
             .collect::<Vec<_>>(),
@@ -858,7 +846,11 @@ fn failed_transaction_with_recorded_cpis_is_skipped_regardless_of_logs() {
             // transaction, including all earlier successful token CPIs.
             meta(&mut update).err = Some(TransactionError { err: vec![1] });
             meta(&mut update).log_messages = logs;
-            assert_eq!(extract_transfers(&update, &mint(program)).unwrap(), None);
+            assert!(
+                extract_transfers(&update, &mint(program))
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 }
@@ -904,7 +896,7 @@ fn resolved_loaded_keys_still_require_valid_bytes_and_accessible_indexes() {
     let mut update = fixture(SPL_TOKEN, 3, 5);
     meta(&mut update).loaded_writable_addresses.push(key(50));
     message(&mut update).instructions[0].accounts[0] = 6;
-    assert_eq!(decode(&update, SPL_TOKEN).transfers[0].source, address(50));
+    assert_eq!(decode(&update, SPL_TOKEN)[0].source, address(50));
     meta(&mut update).loaded_writable_addresses[0].pop();
     error(&update, SPL_TOKEN, "account key 6 must contain 32 bytes");
     meta(&mut update).loaded_writable_addresses.clear();

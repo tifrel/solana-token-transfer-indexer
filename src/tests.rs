@@ -98,7 +98,10 @@ fn initialization_prepares_one_stream_per_registered_mint() {
     {
         let database = crate::database::Database::open(file.path()).unwrap();
         database.initialize().unwrap();
-        let workers = init_workers(&cfg, &database, 123).unwrap();
+        let rpc =
+            crate::rpc::RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)
+                .unwrap();
+        let workers = init_workers(&cfg, &database, 123, &rpc).unwrap();
         let mints = database.mints().unwrap();
 
         assert_eq!(
@@ -108,7 +111,7 @@ fn initialization_prepares_one_stream_per_registered_mint() {
                 .collect::<Vec<_>>(),
             mints
                 .iter()
-                .map(|mint| mint.address.as_str())
+                .map(|(mint, _)| mint.address.as_str())
                 .collect::<Vec<_>>()
         );
     }

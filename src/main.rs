@@ -17,8 +17,8 @@ use std::num::NonZeroU32;
 
 use confique::Config as _;
 use database::Database;
-use helius_laserstream::{LaserstreamClient, LaserstreamConfig, grpc::CommitmentLevel};
 use indexer::MintIndexerWorker;
+use rpc::RpcClient;
 
 /// Connection settings and optional diagnostic output, resolved before resource creation.
 #[derive(confique::Config)]
@@ -57,32 +57,26 @@ fn get_config() -> Result<Config> {
 }
 
 /// Initialize storage and the slot-query client before preparing mint workers.
-async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, LaserstreamClient)> {
+async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, RpcClient)> {
     let database = Database::open(&cfg.database_path)?;
     database.initialize()?;
-    let client = LaserstreamClient::connect(LaserstreamConfig::new(
-        cfg.endpoint.clone(),
-        cfg.api_key.clone(),
-    ))
-    .await?;
-    let current_slot = client
-        .get_slot(Some(CommitmentLevel::Finalized))
-        .await?
-        .slot;
-    let workers = init_workers(cfg, &database, current_slot)?;
-    Ok((database, workers, client))
+    let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
+    let head_slot = rpc.get_slot().await?;
+    let workers = init_workers(cfg, &database, head_slot, &rpc)?;
+    Ok((database, workers, rpc))
 }
 
 /// Prepare each mint against the same finalized head, without another network lookup.
 fn init_workers(
     cfg: &Config,
     database: &Database,
-    current_slot: u64,
+    head_slot: u64,
+    rpc: &RpcClient,
 ) -> Result<Vec<MintIndexerWorker>> {
     let mut workers = Vec::new();
-    for mint in database.mints()? {
+    for (mint, last_indexed_slot) in database.mints()? {
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, current_slot) {
+        match MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, rpc) {
             Ok(worker) => workers.push(worker),
             Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
         }
@@ -94,8 +88,8 @@ fn init_workers(
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = get_config()?;
-    let (database, workers, client) = init(&cfg).await?;
-    supervisor::run(database, workers, cfg, client).await
+    let (database, workers, rpc) = init(&cfg).await?;
+    supervisor::run(database, workers, cfg, rpc).await
 }
 
 #[cfg(test)]

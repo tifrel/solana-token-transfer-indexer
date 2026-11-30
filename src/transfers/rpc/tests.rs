@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
-    model::{Mint, TokenStandard, TransactionTransfers, Transfer, TransferType},
+    model::{Mint, TokenStandard, Transfer, TransferType},
     transfers::{SPL_TOKEN, TOKEN_2022, extract_transfers},
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use solana_transaction_status_client_types::UiConfirmedBlock;
 
 fn address(byte: u8) -> String {
     bs58::encode([byte; 32]).into_string()
@@ -19,7 +20,6 @@ fn mint(program: &str) -> Mint {
         } else {
             TokenStandard::Token2022
         },
-        last_indexed_slot: None,
     }
 }
 
@@ -76,7 +76,9 @@ fn fixture(program: &str, tag: u8) -> Value {
                 "instructions": [instruction(3, &accounts, &payload(tag))]
             }
         },
-        "meta": {"err": null, "fee": 5000, "innerInstructions": [],
+        "meta": {"err": null, "status": {"Ok": null}, "fee": 5000,
+            "preBalances": vec![0; keys.len()], "postBalances": vec![0; keys.len()],
+            "innerInstructions": [],
             "preTokenBalances": balances, "postTokenBalances": balances,
             "loadedAddresses": {"writable": [], "readonly": []}}
     })
@@ -88,6 +90,9 @@ fn normalize(value: Value, watched: &str) -> Result<Option<SubscribeUpdateTransa
 
 fn expected_transfer(tag: u8) -> Transfer {
     Transfer {
+        slot: 123,
+        signature: bs58::encode([7; 64]).into_string(),
+        transaction_index: 42,
         transfer_type: match tag {
             3 => TransferType::Transfer,
             12 => TransferType::TransferChecked,
@@ -169,20 +174,9 @@ fn json_and_native_grpc_converge_on_shared_decoder() {
             ..Default::default()
         };
         assert_eq!(update, native);
-        let decoded = extract_transfers(&update, &mint(program)).unwrap().unwrap();
-        assert_eq!(
-            Some(decoded.clone()),
-            extract_transfers(&native, &mint(program)).unwrap()
-        );
-        assert_eq!(
-            decoded,
-            TransactionTransfers {
-                slot: 123,
-                signature: bs58::encode([7; 64]).into_string(),
-                transaction_index: 42,
-                transfers: vec![expected_transfer(tag)],
-            }
-        );
+        let decoded = extract_transfers(&update, &mint(program)).unwrap();
+        assert_eq!(decoded, extract_transfers(&native, &mint(program)).unwrap());
+        assert_eq!(decoded, vec![expected_transfer(tag)]);
     }
 }
 
@@ -204,10 +198,7 @@ fn unchecked_mint_matches_pre_only_post_only_and_unchanged_balances() {
         }
         let update = normalize(value, &address(12)).unwrap().unwrap();
         assert_eq!(
-            extract_transfers(&update, &mint(SPL_TOKEN))
-                .unwrap()
-                .unwrap()
-                .transfers,
+            extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
             vec![expected_transfer(3)]
         );
     }
@@ -223,12 +214,10 @@ fn matching_ignores_owner_and_amount_and_is_exact() {
         }
     }
     let update = normalize(value.clone(), &address(12)).unwrap().unwrap();
-    let decoded = extract_transfers(&update, &mint(SPL_TOKEN))
-        .unwrap()
-        .unwrap();
-    assert_eq!(decoded.transfers[0].source_owner, None);
-    assert_eq!(decoded.transfers[0].destination_owner, None);
-    assert_eq!(decoded.transfers[0].amount, 123);
+    let decoded = extract_transfers(&update, &mint(SPL_TOKEN)).unwrap();
+    assert_eq!(decoded[0].source_owner, None);
+    assert_eq!(decoded[0].destination_owner, None);
+    assert_eq!(decoded[0].amount, 123);
 
     // An owner equal to the watched address does not make an unrelated mint match.
     for side in ["preTokenBalances", "postTokenBalances"] {
@@ -243,6 +232,29 @@ fn matching_ignores_owner_and_amount_and_is_exact() {
             .unwrap()
             .is_none()
     );
+}
+
+/// SDK Skip and None both mean absent metadata, not an absent static-key match.
+#[test]
+fn missing_or_null_optional_metadata_preserves_static_key_matching() {
+    for missing in [false, true] {
+        let mut value = fixture(SPL_TOKEN, 12);
+        for field in ["preTokenBalances", "postTokenBalances", "loadedAddresses"] {
+            if missing {
+                value["meta"].as_object_mut().unwrap().remove(field);
+            } else {
+                value["meta"][field] = Value::Null;
+            }
+        }
+        let update = normalize(value, &address(12)).unwrap().unwrap();
+        let mut expected = expected_transfer(12);
+        expected.source_owner = None;
+        expected.destination_owner = None;
+        assert_eq!(
+            extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
+            vec![expected]
+        );
+    }
 }
 
 #[test]
@@ -270,8 +282,6 @@ fn keys_only_match_in_static_writable_or_readonly_but_not_lookup_table_key() {
         assert!(
             extract_transfers(&update, &mint(SPL_TOKEN))
                 .unwrap()
-                .unwrap()
-                .transfers
                 .is_empty()
         );
     }
@@ -321,27 +331,31 @@ fn loaded_order_and_cpi_coordinates_survive_normalization() {
     expected.instruction_index = 1;
     expected.inner_instruction_index = Some(1);
     assert_eq!(
-        extract_transfers(&update, &mint(SPL_TOKEN))
-            .unwrap()
-            .unwrap(),
-        TransactionTransfers {
-            slot: 123,
-            signature: bs58::encode([7; 64]).into_string(),
-            transaction_index: 42,
-            transfers: vec![expected],
-        }
+        extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
+        vec![expected]
     );
 }
 
 #[test]
 fn missing_or_incomplete_loaded_addresses_errors_even_before_mint_matching() {
-    for loaded in [Value::Null, json!({"writable": [], "readonly": []})] {
+    for loaded in [
+        None,
+        Some(Value::Null),
+        Some(json!({"writable": [], "readonly": []})),
+    ] {
         let mut value = fixture(SPL_TOKEN, 3);
         value["version"] = json!(0);
         value["transaction"]["message"]["addressTableLookups"] = json!([{
             "accountKey": address(12), "writableIndexes": [0], "readonlyIndexes": []
         }]);
-        value["meta"]["loadedAddresses"] = loaded;
+        if let Some(loaded) = loaded {
+            value["meta"]["loadedAddresses"] = loaded;
+        } else {
+            value["meta"]
+                .as_object_mut()
+                .unwrap()
+                .remove("loadedAddresses");
+        }
         let error = normalize(value, &address(99)).unwrap_err();
         assert!(error.to_string().contains("loadedAddresses"));
     }
@@ -369,8 +383,6 @@ fn vote_filter_is_exactly_legacy_simple_vote_not_any_vote_program_presence() {
         assert!(
             extract_transfers(&update, &mint(SPL_TOKEN))
                 .unwrap()
-                .unwrap()
-                .transfers
                 .is_empty()
         );
     }
@@ -397,7 +409,8 @@ fn vote_filter_is_exactly_legacy_simple_vote_not_any_vote_program_presence() {
 #[test]
 fn failed_transactions_skip_but_missing_meta_cannot_establish_success() {
     let mut failed = fixture(SPL_TOKEN, 3);
-    failed["meta"]["err"] = json!({"InstructionError": [0, "Custom"]});
+    failed["meta"]["err"] = json!({"InstructionError": [0, {"Custom": 1}]});
+    failed["meta"]["status"] = json!({"Err": failed["meta"]["err"]});
     failed["transaction"]["message"]["instructions"][0]["data"] = json!("not base58!");
     assert!(normalize(failed, &address(12)).unwrap().is_none());
     for missing in [false, true] {
@@ -462,7 +475,9 @@ fn block_accepts_nullable_time_and_preserves_unfiltered_transaction_index() {
         unrelated["meta"]["postTokenBalances"] = json!([]);
         let mut failed = fixture(SPL_TOKEN, 3);
         failed["meta"]["err"] = json!("AccountNotFound");
-        let block: RpcBlock = serde_json::from_value(json!({
+        failed["meta"]["status"] = json!({"Err": failed["meta"]["err"]});
+        let block: UiConfirmedBlock = serde_json::from_value(json!({
+            "previousBlockhash": address(29), "blockhash": address(30), "parentSlot": 122,
             "blockTime": time, "blockHeight": 999, "rewards": [],
             "transactions": [unrelated, failed, fixture(SPL_TOKEN, 3)]
         }))
@@ -470,6 +485,7 @@ fn block_accepts_nullable_time_and_preserves_unfiltered_transaction_index() {
 
         let matches: Vec<_> = block
             .transactions
+            .unwrap()
             .into_iter()
             .enumerate()
             .filter_map(|(index, transaction)| {
@@ -478,13 +494,47 @@ fn block_accepts_nullable_time_and_preserves_unfiltered_transaction_index() {
             .collect();
         assert_eq!(matches.len(), 1);
         assert_eq!(
-            extract_transfers(&matches[0], &mint(SPL_TOKEN))
-                .unwrap()
-                .unwrap()
-                .transaction_index,
+            extract_transfers(&matches[0], &mint(SPL_TOKEN)).unwrap()[0].transaction_index,
             2
         );
     }
+}
+
+/// Only raw JSON exposes the instruction layouts required by the shared decoder.
+#[test]
+fn unexpected_transaction_encodings_are_rejected() {
+    let mut parsed = fixture(SPL_TOKEN, 3);
+    parsed["transaction"]["message"] = json!({
+        "accountKeys": [{"pubkey": address(12), "writable": true, "signer": true}],
+        "recentBlockhash": address(30), "instructions": []
+    });
+    let parsed = serde_json::from_value(parsed).unwrap();
+    assert!(transaction_update(123, 42, parsed, &address(12)).is_err());
+
+    for encoding in [
+        json!("base58"),
+        json!(["base58", "base58"]),
+        json!(["base64", "base64"]),
+    ] {
+        let mut value = fixture(SPL_TOKEN, 3);
+        value["transaction"] = encoding;
+        let transaction = serde_json::from_value(value).unwrap();
+        assert!(transaction_update(123, 42, transaction, &address(12)).is_err());
+    }
+}
+
+/// A parsed CPI cannot be skipped: it might contain the transfer being indexed.
+#[test]
+fn parsed_inner_instructions_are_rejected() {
+    let mut value = fixture(SPL_TOKEN, 3);
+    value["meta"]["innerInstructions"] = json!([{
+        "index": 0, "instructions": [{
+            "program": "spl-token", "programId": SPL_TOKEN,
+            "parsed": {"type": "transfer", "info": {}}, "stackHeight": 2
+        }]
+    }]);
+    let transaction = serde_json::from_value(value).unwrap();
+    assert!(transaction_update(123, 42, transaction, &address(12)).is_err());
 }
 
 #[test]

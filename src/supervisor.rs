@@ -2,10 +2,11 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use helius_laserstream::{LaserstreamClient, grpc::CommitmentLevel};
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::{Config, Result, database::Database, indexer::MintIndexerWorker, model::Mint};
+use crate::{
+    Config, Result, database::Database, indexer::MintIndexerWorker, model::Mint, rpc::RpcClient,
+};
 
 const REGISTRY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -14,7 +15,7 @@ pub async fn run(
     database: Database,
     workers: Vec<MintIndexerWorker>,
     cfg: Config,
-    client: LaserstreamClient,
+    rpc: RpcClient,
 ) -> crate::Result<()> {
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
@@ -36,24 +37,25 @@ pub async fn run(
                 continue;
             }
         };
-        let current_slot = match client.get_slot(Some(CommitmentLevel::Finalized)).await {
-            Ok(response) => response.slot,
+        let head_slot = match rpc.get_slot().await {
+            Ok(slot) => slot,
             Err(error) => {
                 eprintln!("Could not read the finalized slot: {error}");
                 continue;
             }
         };
         tokio::task::block_in_place(|| {
-            reconcile(mints, &cfg, current_slot, &mut tasks, &mut active)
+            reconcile(mints, &cfg, head_slot, &rpc, &mut tasks, &mut active)
         });
     }
 }
 
 /// Reap completed tasks, cancel removed mints, and initialize only workers that are missing.
 fn reconcile(
-    mints: Vec<Mint>,
+    mints: Vec<(Mint, Option<u64>)>,
     cfg: &Config,
-    current_slot: u64,
+    head_slot: u64,
+    rpc: &RpcClient,
     tasks: &mut JoinSet<Result<()>>,
     active: &mut HashMap<String, AbortHandle>,
 ) {
@@ -70,18 +72,18 @@ fn reconcile(
         }
     }
     active.retain(|address, task| {
-        if !mints.iter().any(|mint| mint.address == *address) {
+        if !mints.iter().any(|(mint, _)| mint.address == *address) {
             task.abort();
             return false;
         }
         !task.is_finished()
     });
-    for mint in mints {
+    for (mint, last_indexed_slot) in mints {
         if active.contains_key(&mint.address) {
             continue;
         }
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, current_slot) {
+        match MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, rpc) {
             Ok(worker) => {
                 active.insert(address, tasks.spawn(worker.run(cfg.yaml)));
             }

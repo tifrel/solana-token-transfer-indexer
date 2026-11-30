@@ -4,6 +4,7 @@ use super::{MintIndexerWorker, subscription_request};
 use crate::{
     database::Database,
     model::{Mint, TokenStandard},
+    rpc::RpcClient,
     test_support::DatabaseFile,
 };
 use helius_laserstream::{
@@ -33,6 +34,15 @@ fn config(path: &str) -> crate::Config {
         backfill_interval_default: 123,
         yaml: false,
     }
+}
+
+fn init_worker(
+    cfg: &crate::Config,
+    (mint, last_indexed_slot): (Mint, Option<u64>),
+    head_slot: u64,
+) -> crate::Result<MintIndexerWorker> {
+    let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
+    MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, &rpc)
 }
 
 /// Build a synthetic successful checked transfer with the metadata needed for owner resolution.
@@ -150,7 +160,7 @@ impl TemporaryDatabase {
     }
 
     /// Load the registry snapshot supplied to worker initialization.
-    fn mint(&self, address: &str) -> Mint {
+    fn mint(&self, address: &str) -> (Mint, Option<u64>) {
         Database::open(self.path())
             .unwrap()
             .mint(address)
@@ -160,7 +170,7 @@ impl TemporaryDatabase {
 
     /// Read the same persisted indexing checkpoint used when a worker is initialized.
     fn last_indexed_slot(&self, mint: &str) -> Option<u64> {
-        self.mint(mint).last_indexed_slot
+        self.mint(mint).1
     }
 
     /// Count stored rows independently of the decoder's returned records.
@@ -179,9 +189,8 @@ fn request_uses_one_mint_and_finalized_slots_with_inclusive_replay() {
         name: "Token".into(),
         decimals: 6,
         standard: TokenStandard::Spl,
-        last_indexed_slot: Some(123),
     };
-    let request = subscription_request(&mint);
+    let request = subscription_request(&mint, 123);
     assert_eq!(request.transactions.len(), 1);
     let filter = &request.transactions["transfers"];
     assert_eq!(filter.account_include, vec![mint.address]);
@@ -210,10 +219,8 @@ fn workers_reopen_from_each_mints_last_indexed_slot() {
     let mint = bs58::encode([3; 32]).into_string();
     let other_mint = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other_mint.clone()]);
-    let mut first =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    let mut second =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
+    let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut second = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
 
     let update = two_mint_transaction();
     first.process(&update).unwrap();
@@ -227,10 +234,12 @@ fn workers_reopen_from_each_mints_last_indexed_slot() {
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(123));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 
-    let reopened =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(reopened.mint.last_indexed_slot, Some(123));
-    assert_eq!(subscription_request(&reopened.mint).from_slot, Some(123));
+    let reopened = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    assert_eq!(reopened.last_indexed_slot, 123);
+    assert_eq!(
+        subscription_request(&reopened.mint, reopened.last_indexed_slot).from_slot,
+        Some(123)
+    );
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(123));
 }
 
@@ -240,17 +249,17 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     let mint = bs58::encode([3; 32]).into_string();
     let other_mint = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other_mint.clone()]);
-    let mut first =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    let mut second =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
+    let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut second = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
     let update = two_mint_transaction();
-    assert_eq!(first.process(&update).unwrap().unwrap().transfers.len(), 1);
+    assert_eq!(first.process(&update).unwrap().len(), 1);
     drop(first);
-    let mut first =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(subscription_request(&first.mint).from_slot, Some(0));
-    assert_eq!(first.process(&update).unwrap().unwrap().transfers.len(), 1);
+    let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    assert_eq!(
+        subscription_request(&first.mint, first.last_indexed_slot).from_slot,
+        Some(0)
+    );
+    assert_eq!(first.process(&update).unwrap().len(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     let stored: (String, String, String, String) = fixture
         .connection()
@@ -293,9 +302,9 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
 fn process_returns_normalized_transfers_after_persisting_them() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
+    update.transaction.as_mut().unwrap().index = 7;
     let message = update
         .transaction
         .as_mut()
@@ -308,25 +317,28 @@ fn process_returns_normalized_transfers_after_persisting_them() {
         .unwrap();
     message.instructions.push(message.instructions[0].clone());
 
-    let normalized = indexer.process(&update).unwrap().unwrap();
-    assert_eq!(normalized.transfers.len(), 2);
-    assert_eq!(normalized.slot, 123);
-    assert_eq!(normalized.signature, bs58::encode([9; 64]).into_string());
-    assert_eq!(fixture.transfer_count(), normalized.transfers.len() as i64);
+    let normalized = indexer.process(&update).unwrap();
+    assert_eq!(normalized.len(), 2);
+    for (instruction_index, transfer) in normalized.iter().enumerate() {
+        assert_eq!(transfer.slot, 123);
+        assert_eq!(transfer.signature, bs58::encode([9; 64]).into_string());
+        assert_eq!(transfer.transaction_index, 7);
+        assert_eq!(transfer.instruction_index, instruction_index as u32);
+    }
+    assert_eq!(fixture.transfer_count(), normalized.len() as i64);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Vote updates do not produce token-transfer records or alter persisted replay progress.
 #[test]
-fn ignored_vote_returns_none_without_persisting_transfers() {
+fn ignored_vote_returns_empty_without_persisting_transfers() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
     update.transaction.as_mut().unwrap().is_vote = true;
 
-    assert!(indexer.process(&update).unwrap().is_none());
+    assert!(indexer.process(&update).unwrap().is_empty());
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
@@ -337,10 +349,9 @@ fn successful_transaction_without_this_mints_transfers_preserves_its_checkpoint(
     let mint = bs58::encode([3; 32]).into_string();
     let other_mint = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other_mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
-    let normalized = indexer.process(&transaction()).unwrap().unwrap();
-    assert!(normalized.transfers.is_empty());
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
+    let normalized = indexer.process(&transaction()).unwrap();
+    assert!(normalized.is_empty());
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
     assert_eq!(fixture.last_indexed_slot(&mint), None);
@@ -351,8 +362,7 @@ fn successful_transaction_without_this_mints_transfers_preserves_its_checkpoint(
 fn processing_does_not_write_mint_metadata() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     fixture
         .connection()
         .execute_batch(
@@ -361,8 +371,8 @@ fn processing_does_not_write_mint_metadata() {
         )
         .unwrap();
 
-    let normalized = indexer.process(&transaction()).unwrap().unwrap();
-    assert_eq!(normalized.transfers.len(), 1);
+    let normalized = indexer.process(&transaction()).unwrap();
+    assert_eq!(normalized.len(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     let stored: (i64, String, i64) = fixture
@@ -381,8 +391,7 @@ fn processing_does_not_write_mint_metadata() {
 fn decoding_failure_does_not_persist_transfers_or_advance_replay_slot() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
     update.transaction.as_mut().unwrap().meta = None;
     assert!(indexer.process(&update).is_err());
@@ -395,17 +404,22 @@ fn decoding_failure_does_not_persist_transfers_or_advance_replay_slot() {
 fn missing_start_clamps_to_zero_and_saved_zero_is_replayed() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(indexer.mint.last_indexed_slot, Some(0));
-    assert_eq!(subscription_request(&indexer.mint).from_slot, Some(0));
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 100).unwrap();
+    assert_eq!(indexer.last_indexed_slot, 0);
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
+    assert_eq!(
+        subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot,
+        Some(0)
+    );
     let mut update = transaction();
     update.slot = 0;
     indexer.process(&update).unwrap();
-    let indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(indexer.mint.last_indexed_slot, Some(0));
-    assert_eq!(subscription_request(&indexer.mint).from_slot, Some(0));
+    let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 1_000).unwrap();
+    assert_eq!(indexer.last_indexed_slot, 0);
+    assert_eq!(
+        subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot,
+        Some(0)
+    );
 }
 
 /// A missing boundary uses the configured lookback once, regardless of later head or config changes.
@@ -415,10 +429,13 @@ fn default_lookback_is_persisted_once_without_marking_slots_processed() {
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     let mut cfg = config(fixture.path());
     cfg.backfill_interval_default = 100;
-    let worker = MintIndexerWorker::init(&cfg, fixture.mint(&mint), 500).unwrap();
-    assert_eq!(worker.mint.last_indexed_slot, Some(400));
+    let worker = init_worker(&cfg, fixture.mint(&mint), 500).unwrap();
+    assert_eq!(worker.last_indexed_slot, 400);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(400));
-    assert_eq!(subscription_request(&worker.mint).from_slot, Some(400));
+    assert_eq!(
+        subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
+        Some(400)
+    );
     let markers: (Option<i64>, Option<String>, Option<String>) = fixture.connection().query_row(
         "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = ?1",
         [&mint], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -426,8 +443,8 @@ fn default_lookback_is_persisted_once_without_marking_slots_processed() {
     assert_eq!(markers, (None, None, None));
 
     cfg.backfill_interval_default = 10;
-    let restarted = MintIndexerWorker::init(&cfg, fixture.mint(&mint), 900).unwrap();
-    assert_eq!(restarted.mint.last_indexed_slot, Some(400));
+    let restarted = init_worker(&cfg, fixture.mint(&mint), 900).unwrap();
+    assert_eq!(restarted.last_indexed_slot, 400);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(400));
 }
 
@@ -436,21 +453,26 @@ fn default_lookback_is_persisted_once_without_marking_slots_processed() {
 fn backfill_decision_uses_the_finalized_slot_gap() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    for (current_slot, indexed_slot, threshold, expected) in [
+    for (head_slot, indexed_slot, threshold, expected) in [
         (1_000, 900, 100, false),
         (1_000, 899, 100, true),
         (1_000, 1_001, 100, false),
         (1_000, 1_000, 0, false),
         (1_000, 999, 0, true),
+        (0, 0, 0, false),
+        (1, 0, 0, true),
     ] {
         let mut cfg = config(fixture.path());
         cfg.backfill_threshold = threshold;
         let mut registered = fixture.mint(&mint);
-        registered.last_indexed_slot = Some(indexed_slot);
-        let worker = MintIndexerWorker::init(&cfg, registered, current_slot).unwrap();
+        registered.1 = Some(indexed_slot);
+        let worker = init_worker(&cfg, registered, head_slot).unwrap();
+        assert_eq!(worker.last_indexed_slot, indexed_slot);
+        assert_eq!(worker.head_slot, head_slot);
         assert_eq!(worker.needs_backfill(), expected);
+        assert_eq!(fixture.last_indexed_slot(&mint), None);
         assert_eq!(
-            subscription_request(&worker.mint).from_slot,
+            subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
             Some(indexed_slot)
         );
     }
@@ -474,7 +496,7 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     ]);
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
-    let mut worker = MintIndexerWorker::init(&cfg, fixture.mint(&mint), 1_000).unwrap();
+    let mut worker = init_worker(&cfg, fixture.mint(&mint), 1_000).unwrap();
     worker.stream = Box::pin(futures_util::stream::poll_fn(|_| {
         panic!("a mint requiring backfill must not poll its streaming subscription")
     }));
@@ -541,8 +563,7 @@ fn raw_stream_debug_keeps_pre_and_post_balances_for_both_mints() {
     assert!(post.contains("amount: \"100000000000123457\""));
 
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     indexer.handle_update(update).unwrap();
     assert_eq!(fixture.transfer_count(), 1);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
@@ -561,11 +582,10 @@ fn worker_open_does_not_seed_the_registry() {
         )
         .unwrap();
 
-    let indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     assert_eq!(
         indexer.database.mints().unwrap(),
-        vec![indexer.mint.clone()]
+        vec![(indexer.mint.clone(), Some(indexer.last_indexed_slot))]
     );
 }
 
@@ -575,14 +595,15 @@ fn worker_init_uses_loaded_mint_without_reading_or_creating_schema() {
     let address = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&address));
     let mut mint = fixture.mint(&address);
-    mint.last_indexed_slot = Some(0);
+    mint.1 = Some(0);
     fixture
         .connection()
         .execute_batch("DROP TABLE transfers; DROP TABLE mints;")
         .unwrap();
 
-    let indexer = MintIndexerWorker::init(&config(fixture.path()), mint.clone(), 123).unwrap();
-    assert_eq!(indexer.mint, mint);
+    let indexer = init_worker(&config(fixture.path()), mint.clone(), 123).unwrap();
+    assert_eq!(indexer.mint, mint.0);
+    assert_eq!(indexer.last_indexed_slot, 0);
     let tables: i64 = fixture
         .connection()
         .query_row(
@@ -599,8 +620,7 @@ fn worker_init_uses_loaded_mint_without_reading_or_creating_schema() {
 async fn run_consumes_the_prepared_stream_without_initializing_resources() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     fixture
         .connection()
         .execute_batch(
@@ -627,27 +647,61 @@ async fn finalized_slots_advance_quiet_mints_and_resume_inclusively() {
     let mint = bs58::encode([3; 32]).into_string();
     let other = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other.clone()]);
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    indexer.stream = Box::pin(futures_util::stream::iter([200, 199].map(|slot| {
-        Ok(SubscribeUpdate {
-            update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
-                slot,
-                status: SlotStatus::SlotFinalized as i32,
-                ..Default::default()
-            })),
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let updates = [200, 199].map(|slot| SubscribeUpdate {
+        update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
+            slot,
+            status: SlotStatus::SlotFinalized as i32,
             ..Default::default()
-        })
-    })));
+        })),
+        ..Default::default()
+    });
+    for update in &updates {
+        indexer.handle_update(update.clone()).unwrap();
+        assert_eq!(indexer.last_indexed_slot, 200);
+        assert_eq!(fixture.last_indexed_slot(&mint), Some(200));
+    }
+    indexer.stream = Box::pin(futures_util::stream::iter(updates.map(Ok)));
 
     let error = indexer.run(false).await.unwrap_err();
     assert!(error.to_string().contains("subscription ended"));
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(200));
     assert_eq!(fixture.last_indexed_slot(&other), None);
-    let reopened =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(subscription_request(&reopened.mint).from_slot, Some(200));
+    let reopened = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    assert_eq!(
+        subscription_request(&reopened.mint, reopened.last_indexed_slot).from_slot,
+        Some(200)
+    );
+}
+
+/// Failed checkpoint writes must leave the in-memory cursor at the last persisted boundary.
+#[test]
+fn finalized_slot_persistence_failure_does_not_advance_worker_cursor() {
+    let mint = bs58::encode([3; 32]).into_string();
+    let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
+    let mut worker = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    fixture
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER reject_progress BEFORE UPDATE ON mints
+             BEGIN SELECT RAISE(ABORT, 'checkpoint write failed'); END;",
+        )
+        .unwrap();
+    let error = worker
+        .handle_update(SubscribeUpdate {
+            update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
+                slot: 200,
+                status: SlotStatus::SlotFinalized as i32,
+                ..Default::default()
+            })),
+            ..Default::default()
+        })
+        .unwrap_err();
+
+    assert!(error.to_string().contains("checkpoint write failed"));
+    assert_eq!(worker.last_indexed_slot, 0);
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Restarting partway through a checkpointed slot keeps later transactions without duplicating earlier ones.
@@ -677,8 +731,7 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
         ..Default::default()
     };
 
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     indexer.stream = Box::pin(futures_util::stream::iter([
         Ok(slot.clone()),
         Ok(first.clone()),
@@ -688,9 +741,11 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
     assert_eq!(fixture.transfer_count(), 1);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 
-    let mut restarted =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(subscription_request(&restarted.mint).from_slot, Some(123));
+    let mut restarted = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    assert_eq!(
+        subscription_request(&restarted.mint, restarted.last_indexed_slot).from_slot,
+        Some(123)
+    );
     restarted.stream = Box::pin(futures_util::stream::iter([
         Ok(slot),
         Ok(first),
@@ -722,8 +777,7 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
 async fn non_finalized_slot_notifications_do_not_advance_progress() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    let mut indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let updates = [
         SlotStatus::SlotProcessed,
         SlotStatus::SlotConfirmed,
@@ -771,8 +825,7 @@ async fn worker_errors_include_mint_context_without_advancing_progress() {
         ),
     ] {
         let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-        let mut worker =
-            MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+        let mut worker = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
         worker.stream = Box::pin(futures_util::stream::iter([update]));
         let error = worker.run(false).await.unwrap_err();
         assert_eq!(error.to_string(), format!("mint {mint}: {expected}"));
@@ -788,7 +841,6 @@ fn worker_future_is_send_for_supervisor_spawn() {
     fn assert_send<T: Send>(_: T) {}
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let indexer =
-        MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
+    let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     assert_send(indexer.run(false));
 }

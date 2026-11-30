@@ -5,12 +5,13 @@ use std::{num::NonZeroU32, time::Duration};
 use reqwest::{Client, Url};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use solana_transaction_status_client_types::UiConfirmedBlock;
 use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until},
 };
 
-use crate::{Result, transfers::rpc::RpcBlock};
+use crate::Result;
 
 // All mint workers share one request budget, rather than each consuming the configured rate.
 static NEXT_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
@@ -41,10 +42,7 @@ impl RpcClient {
             .clear()
             .extend_pairs(query)
             .append_pair("api-key", api_key);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(reqwest::Error::without_url)?;
+        let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
         Ok(Self {
             client,
             endpoint,
@@ -69,8 +67,8 @@ impl RpcClient {
     }
 
     /// Fetch raw instructions and resolved addresses; unavailable blocks must stop progress.
-    pub async fn get_block(&self, slot: u64) -> Result<RpcBlock> {
-        let block: Option<RpcBlock> = self
+    pub async fn get_block(&self, slot: u64) -> Result<UiConfirmedBlock> {
+        let block: Option<UiConfirmedBlock> = self
             .request(
                 "getBlock",
                 json!([slot, {

@@ -2,7 +2,7 @@
 
 use std::future::pending;
 
-use crate::test_support::DatabaseFile;
+use crate::{rpc::RpcClient, test_support::DatabaseFile};
 
 use tokio::sync::oneshot;
 
@@ -37,8 +37,13 @@ impl TestDatabase {
     }
 
     /// Read fresh registry state through the same query used by the supervisor.
-    fn mints(&self) -> Vec<Mint> {
+    fn mints(&self) -> Vec<(Mint, Option<u64>)> {
         Database::open(self.file.path()).unwrap().mints().unwrap()
+    }
+
+    fn rpc(&self) -> RpcClient {
+        let cfg = self.config();
+        RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml).unwrap()
     }
 
     /// Use a deliberately invalid endpoint so scheduled test workers cannot contact a live service.
@@ -94,12 +99,12 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
     for _ in 0..3 {
         let mints = database.mints().unwrap();
         assert_eq!(mints.len(), 2);
-        assert_eq!(mints[0].address, "empty");
-        assert_eq!(mints[0].last_indexed_slot, Some(201));
-        assert_eq!(mints[1].address, "saved");
-        assert_eq!(mints[1].last_indexed_slot, Some(200));
-        assert_eq!(mints[1].decimals, 6);
-        assert_eq!(mints[1].standard, crate::model::TokenStandard::Spl);
+        assert_eq!(mints[0].0.address, "empty");
+        assert_eq!(mints[0].1, Some(201));
+        assert_eq!(mints[1].0.address, "saved");
+        assert_eq!(mints[1].1, Some(200));
+        assert_eq!(mints[1].0.decimals, 6);
+        assert_eq!(mints[1].0.standard, crate::model::TokenStandard::Spl);
         assert_eq!(database.mint("saved").unwrap(), Some(mints[1].clone()));
     }
     connection
@@ -111,13 +116,14 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
             [],
         )
         .unwrap();
-    assert_eq!(database.mints().unwrap()[1].last_indexed_slot, Some(200));
+    assert_eq!(database.mints().unwrap()[1].1, Some(200));
 }
 
 /// Reconciliation uses the loaded registry without rerunning database setup or seeding.
 #[tokio::test(flavor = "multi_thread")]
 async fn reconcile_uses_the_initialized_registry_without_reopening_or_seeding_it() {
     let fixture = TestDatabase::new();
+    let rpc = fixture.rpc();
     let connection = rusqlite::Connection::open(fixture.file.path()).unwrap();
     connection
         .execute_batch(
@@ -135,6 +141,7 @@ async fn reconcile_uses_the_initialized_registry_without_reopening_or_seeding_it
         database.mints().unwrap(),
         &cfg,
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );
@@ -151,6 +158,7 @@ async fn reconcile_uses_the_initialized_registry_without_reopening_or_seeding_it
 #[tokio::test(flavor = "multi_thread")]
 async fn initialization_failure_does_not_start_a_task_or_stop_existing_mints() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     database.insert("unavailable");
     database.insert("live");
     let mut cfg = database.config();
@@ -165,7 +173,7 @@ async fn initialization_failure_does_not_start_a_task_or_stop_existing_mints() {
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("live".into(), live.clone())]);
     for _ in 0..2 {
-        reconcile(database.mints(), &cfg, 123, &mut tasks, &mut active);
+        reconcile(database.mints(), &cfg, 123, &rpc, &mut tasks, &mut active);
         assert!(!active.contains_key("unavailable"));
         assert_eq!(active["live"].id(), live.id());
         assert_eq!(tasks.len(), 1);
@@ -176,6 +184,7 @@ async fn initialization_failure_does_not_start_a_task_or_stop_existing_mints() {
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_worker_is_reinitialized_without_restarting_other_mints() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     let address = bs58::encode([3; 32]).into_string();
     database.insert(&address);
     database.insert("live");
@@ -191,6 +200,7 @@ async fn failed_worker_is_reinitialized_without_restarting_other_mints() {
         database.mints(),
         &database.config(),
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );
@@ -203,6 +213,7 @@ async fn failed_worker_is_reinitialized_without_restarting_other_mints() {
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_registry_reads_do_not_duplicate_or_restart_running_workers() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     database.insert("live");
     let mut tasks = JoinSet::new();
     let live = tasks.spawn(pending());
@@ -212,6 +223,7 @@ async fn repeated_registry_reads_do_not_duplicate_or_restart_running_workers() {
             database.mints(),
             &database.config(),
             123,
+            &rpc,
             &mut tasks,
             &mut active,
         );
@@ -225,6 +237,7 @@ async fn repeated_registry_reads_do_not_duplicate_or_restart_running_workers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn discovers_and_initializes_new_mints_without_restarting_existing_workers() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     database.insert("live");
     let mut tasks = JoinSet::new();
     let live = tasks.spawn(pending());
@@ -233,6 +246,7 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
         database.mints(),
         &database.config(),
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );
@@ -242,6 +256,7 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
         database.mints(),
         &database.config(),
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );
@@ -254,6 +269,7 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
 #[tokio::test(flavor = "multi_thread")]
 async fn removed_mint_is_cancelled_without_stopping_other_mints() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     database.insert("live");
     let mut tasks = JoinSet::new();
     let (owned, dropped) = oneshot::channel::<()>();
@@ -267,6 +283,7 @@ async fn removed_mint_is_cancelled_without_stopping_other_mints() {
         database.mints(),
         &database.config(),
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );
@@ -285,6 +302,7 @@ async fn removed_mint_is_cancelled_without_stopping_other_mints() {
 #[tokio::test(flavor = "multi_thread")]
 async fn panicked_worker_is_reinitialized_without_stopping_other_mints() {
     let database = TestDatabase::new();
+    let rpc = database.rpc();
     let address = bs58::encode([3; 32]).into_string();
     database.insert(&address);
     database.insert("live");
@@ -300,6 +318,7 @@ async fn panicked_worker_is_reinitialized_without_stopping_other_mints() {
         database.mints(),
         &database.config(),
         123,
+        &rpc,
         &mut tasks,
         &mut active,
     );

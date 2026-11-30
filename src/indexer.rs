@@ -16,7 +16,7 @@ use helius_laserstream::{
 
 use crate::{
     database::Database,
-    model::{Mint, TransactionTransfers},
+    model::{Mint, Transfer},
     rpc::RpcClient,
     transfers::{extract_transfers, rpc::transaction_update},
 };
@@ -28,7 +28,10 @@ pub struct MintIndexerWorker {
     database: Database,
     mint: Mint,
     stream: BoxStream<'static, std::result::Result<SubscribeUpdate, LaserstreamError>>,
-    current_slot: u64,
+    /// Latest sampled finalized chain head, separate from this worker's progress.
+    head_slot: u64,
+    /// Inclusive replay boundary, advanced only after its database checkpoint succeeds.
+    last_indexed_slot: u64,
     backfill_threshold: u64,
     rpc: RpcClient,
     stream_config: LaserstreamConfig,
@@ -36,24 +39,35 @@ pub struct MintIndexerWorker {
 
 impl MintIndexerWorker {
     /// Persist a missing starting boundary and prepare a stream; the SDK connects only when polled.
-    pub fn init(cfg: &crate::Config, mut mint: Mint, current_slot: u64) -> crate::Result<Self> {
+    pub fn init(
+        cfg: &crate::Config,
+        mint: Mint,
+        last_indexed_slot: Option<u64>,
+        head_slot: u64,
+        rpc: &RpcClient,
+    ) -> crate::Result<Self> {
         let database = Database::open(&cfg.database_path)?;
-        if mint.last_indexed_slot.is_none() {
-            mint.last_indexed_slot = Some(database.initialize_start_slot(
+        let last_indexed_slot = match last_indexed_slot {
+            Some(slot) => slot,
+            None => database.initialize_start_slot(
                 &mint.address,
-                current_slot - cfg.backfill_interval_default,
-            )?);
-        }
-        let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
+                head_slot.saturating_sub(cfg.backfill_interval_default),
+            )?,
+        };
+
         let config = LaserstreamConfig::new(cfg.endpoint.clone(), cfg.api_key.clone());
-        let (stream, _handle) = subscribe(config.clone(), subscription_request(&mint));
+        let (stream, _handle) = subscribe(
+            config.clone(),
+            subscription_request(&mint, last_indexed_slot),
+        );
         Ok(Self {
             database,
             mint,
             stream: stream.boxed(),
-            current_slot,
+            head_slot,
+            last_indexed_slot,
             backfill_threshold: cfg.backfill_threshold,
-            rpc,
+            rpc: rpc.clone(),
             stream_config: config,
         })
     }
@@ -67,12 +81,9 @@ impl MintIndexerWorker {
     fn process(
         &mut self,
         transaction: &SubscribeUpdateTransaction,
-    ) -> crate::Result<Option<TransactionTransfers>> {
+    ) -> crate::Result<Vec<Transfer>> {
         let transfers = extract_transfers(transaction, &self.mint)?;
-        if let Some(transfers) = &transfers {
-            self.database
-                .persist_transaction(&self.mint.address, transfers)?;
-        }
+        self.database.write_transfers(&transfers)?;
         Ok(transfers)
     }
 
@@ -81,16 +92,18 @@ impl MintIndexerWorker {
         match update.update_oneof {
             Some(UpdateOneof::Slot(slot)) if slot.status == SlotStatus::SlotFinalized as i32 => {
                 self.database.record_slot(&self.mint.address, slot.slot)?;
+                self.last_indexed_slot = self.last_indexed_slot.max(slot.slot);
             }
             Some(UpdateOneof::Transaction(transaction)) => {
-                let Some(transfers) = self.process(&transaction)? else {
+                let transfers = self.process(&transaction)?;
+                if transfers.is_empty() {
                     return Ok(());
-                };
+                }
                 eprintln!(
                     "{} @ {}: {} transfers",
                     self.mint.name,
-                    transfers.slot,
-                    transfers.transfers.len()
+                    transaction.slot,
+                    transfers.len()
                 );
             }
             _ => {}
@@ -100,19 +113,12 @@ impl MintIndexerWorker {
 
     /// A slot exactly at the threshold can be replayed by LaserStream; older history needs backfill.
     fn needs_backfill(&self) -> bool {
-        self.current_slot.saturating_sub(
-            self.mint
-                .last_indexed_slot
-                .expect("starting slot initialized"),
-        ) > self.backfill_threshold
+        self.head_slot.saturating_sub(self.last_indexed_slot) > self.backfill_threshold
     }
 
     /// Process one bounded slot range, retaining the unfiltered block's transaction indexes.
     async fn backfill_batch(&mut self, through_slot: u64) -> crate::Result<()> {
-        let start = self
-            .mint
-            .last_indexed_slot
-            .expect("starting slot initialized");
+        let start = self.last_indexed_slot;
         let end = through_slot.min(start.saturating_add(BACKFILL_PAGE_SLOTS - 1));
         let started = std::time::Instant::now();
         let slots = self.rpc.get_blocks(start, end).await?;
@@ -131,12 +137,15 @@ impl MintIndexerWorker {
                 async move { (slot, history.get_block(slot).await) }
             })
             // Fetch concurrently but yield in slot order, so checkpoints never skip a failed block.
-            .buffered(block_count.max(BACKFILL_PAGE_SLOTS as usize));
+            .buffered(BACKFILL_PAGE_SLOTS as usize);
 
         while let Some((slot, block)) = blocks.next().await {
             let block = block?;
             tokio::task::block_in_place(|| -> crate::Result<()> {
-                for (index, transaction) in block.transactions.into_iter().enumerate() {
+                let transactions = block
+                    .transactions
+                    .ok_or("getBlock is missing transactions")?;
+                for (index, transaction) in transactions.into_iter().enumerate() {
                     // The RPC adapter mirrors match_mints, then feeds the unchanged live decoder.
                     let Some(update) =
                         transaction_update(slot, index, transaction, &self.mint.address)?
@@ -146,19 +155,19 @@ impl MintIndexerWorker {
                     self.process(&update)?;
                 }
                 self.database.record_slot(&self.mint.address, slot)?;
-                self.mint.last_indexed_slot = Some(slot);
+                self.last_indexed_slot = slot;
                 Ok(())
             })
             .map_err(|error| format!("historical block {slot}: {error}"))?;
         }
         // A successful getBlocks response also accounts for skipped slots and empty trailing ranges.
         tokio::task::block_in_place(|| self.database.record_slot(&self.mint.address, end))?;
-        self.mint.last_indexed_slot = Some(end);
+        self.last_indexed_slot = end;
         let elapsed = started.elapsed().as_secs_f64();
         eprintln!(
             "{}: backfill at slot {end} ({} slots behind, {:.1} blocks/s)",
             self.mint.name,
-            self.current_slot.saturating_sub(end),
+            self.head_slot.saturating_sub(end),
             block_count as f64 / elapsed
         );
         Ok(())
@@ -171,22 +180,21 @@ impl MintIndexerWorker {
         }
         eprintln!(
             "{}: backfill from slot {}",
-            self.mint.name,
-            self.mint
-                .last_indexed_slot
-                .expect("starting slot initialized")
+            self.mint.name, self.last_indexed_slot
         );
         while self.needs_backfill() {
             // Full pages leave room inside the replay window as the finalized head advances.
-            self.backfill_batch(self.current_slot).await?;
+            self.backfill_batch(self.head_slot).await?;
             // Once caught up to the sampled head, stream replay covers newly finalized slots.
-            if self.mint.last_indexed_slot == Some(self.current_slot) {
+            if self.last_indexed_slot == self.head_slot {
                 break;
             }
-            self.current_slot = self.rpc.get_slot().await?;
+            self.head_slot = self.rpc.get_slot().await?;
         }
-        let (stream, _handle) =
-            subscribe(self.stream_config.clone(), subscription_request(&self.mint));
+        let (stream, _handle) = subscribe(
+            self.stream_config.clone(),
+            subscription_request(&self.mint, self.last_indexed_slot),
+        );
         self.stream = stream.boxed();
         Ok(())
     }
@@ -198,10 +206,7 @@ impl MintIndexerWorker {
             .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
         eprintln!(
             "{}: streaming from slot {}",
-            self.mint.name,
-            self.mint
-                .last_indexed_slot
-                .expect("starting slot initialized")
+            self.mint.name, self.last_indexed_slot
         );
         while let Some(update) = self.stream.next().await {
             tokio::task::block_in_place(|| {
@@ -218,7 +223,7 @@ impl MintIndexerWorker {
 }
 
 /// Subscribe to finalized mint transactions and slot progress, replaying the saved slot inclusively.
-fn subscription_request(mint: &Mint) -> SubscribeRequest {
+fn subscription_request(mint: &Mint, last_indexed_slot: u64) -> SubscribeRequest {
     SubscribeRequest {
         slots: [(
             "progress".to_string(),
@@ -244,7 +249,7 @@ fn subscription_request(mint: &Mint) -> SubscribeRequest {
         // processing does not lead to artifacts, while inclusivity for the boundary makes sure that we do not miss
         // transactions in mid-block crashes. This makes use of the ordering guarantee for finalized commitment, and
         // would not work with processed commitment.
-        from_slot: mint.last_indexed_slot,
+        from_slot: Some(last_indexed_slot),
         ..Default::default()
     }
 }
