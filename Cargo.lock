@@ -1354,8 +1354,10 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "helius-laserstream",
+ "reqwest",
  "rusqlite",
  "serde",
+ "serde_json",
  "serde_yaml_ng",
  "tokio",
 ]

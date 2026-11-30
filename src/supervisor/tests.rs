@@ -46,7 +46,11 @@ impl TestDatabase {
         Config {
             api_key: "dummy-key".into(),
             endpoint: "invalid-endpoint".into(),
+            rpc_endpoint: "https://example.invalid".into(),
+            max_rps: 10.try_into().unwrap(),
             database_path: self.file.path().to_owned(),
+            backfill_threshold: 123,
+            backfill_interval_default: 123,
             yaml: false,
         }
     }
@@ -110,9 +114,9 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
     assert_eq!(database.mints().unwrap()[1].last_indexed_slot, Some(200));
 }
 
-/// The run phase must use its supplied database even when the configured connection path is unusable.
+/// Reconciliation uses the loaded registry without rerunning database setup or seeding.
 #[tokio::test(flavor = "multi_thread")]
-async fn run_uses_the_initialized_database_without_reopening_or_seeding_it() {
+async fn reconcile_uses_the_initialized_registry_without_reopening_or_seeding_it() {
     let fixture = TestDatabase::new();
     let connection = rusqlite::Connection::open(fixture.file.path()).unwrap();
     connection
@@ -125,8 +129,17 @@ async fn run_uses_the_initialized_database_without_reopening_or_seeding_it() {
     let mut cfg = fixture.config();
     let unavailable_worker_path = fixture.file.directory.join("missing/transfers.sqlite");
     cfg.database_path = unavailable_worker_path.to_str().unwrap().to_owned();
-    let result = tokio::time::timeout(Duration::from_millis(100), run(database, vec![], cfg)).await;
-    assert!(result.is_err(), "an empty registry should keep polling");
+    let mut tasks = JoinSet::new();
+    let mut active = HashMap::new();
+    reconcile(
+        database.mints().unwrap(),
+        &cfg,
+        123,
+        &mut tasks,
+        &mut active,
+    );
+    assert!(tasks.is_empty());
+    assert!(active.is_empty());
     let count: i64 = connection
         .query_row("SELECT count(*) FROM mints", [], |row| row.get(0))
         .unwrap();
@@ -152,7 +165,7 @@ async fn initialization_failure_does_not_start_a_task_or_stop_existing_mints() {
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("live".into(), live.clone())]);
     for _ in 0..2 {
-        reconcile(database.mints(), &cfg, &mut tasks, &mut active);
+        reconcile(database.mints(), &cfg, 123, &mut tasks, &mut active);
         assert!(!active.contains_key("unavailable"));
         assert_eq!(active["live"].id(), live.id());
         assert_eq!(tasks.len(), 1);
@@ -177,6 +190,7 @@ async fn failed_worker_is_reinitialized_without_restarting_other_mints() {
     reconcile(
         database.mints(),
         &database.config(),
+        123,
         &mut tasks,
         &mut active,
     );
@@ -197,6 +211,7 @@ async fn repeated_registry_reads_do_not_duplicate_or_restart_running_workers() {
         reconcile(
             database.mints(),
             &database.config(),
+            123,
             &mut tasks,
             &mut active,
         );
@@ -217,6 +232,7 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
     reconcile(
         database.mints(),
         &database.config(),
+        123,
         &mut tasks,
         &mut active,
     );
@@ -225,6 +241,7 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
     reconcile(
         database.mints(),
         &database.config(),
+        123,
         &mut tasks,
         &mut active,
     );
@@ -249,6 +266,7 @@ async fn removed_mint_is_cancelled_without_stopping_other_mints() {
     reconcile(
         database.mints(),
         &database.config(),
+        123,
         &mut tasks,
         &mut active,
     );
@@ -281,6 +299,7 @@ async fn panicked_worker_is_reinitialized_without_stopping_other_mints() {
     reconcile(
         database.mints(),
         &database.config(),
+        123,
         &mut tasks,
         &mut active,
     );
