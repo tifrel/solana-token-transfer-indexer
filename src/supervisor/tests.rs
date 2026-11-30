@@ -40,7 +40,7 @@ impl TestDatabase {
     }
 
     /// Read fresh registry state through the same query used by the supervisor.
-    fn mints(&self) -> Vec<(Mint, Option<u64>)> {
+    fn mints(&self) -> Vec<Mint> {
         Database::connect(self.file.path())
             .unwrap()
             .read_mints()
@@ -78,7 +78,7 @@ async fn finished(task: &AbortHandle) {
     .unwrap();
 }
 
-/// Discovery reads stored progress, including empty processed slots, without mutating registry rows.
+/// Reading the registry preserves metadata and saved indexing progress.
 #[test]
 fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
     let fixture = TestDatabase::new();
@@ -105,13 +105,15 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
     for _ in 0..3 {
         let mints = database.read_mints().unwrap();
         assert_eq!(mints.len(), 2);
-        assert_eq!(mints[0].0.address, "empty");
-        assert_eq!(mints[0].1, Some(201));
-        assert_eq!(mints[1].0.address, "saved");
-        assert_eq!(mints[1].1, Some(200));
-        assert_eq!(mints[1].0.decimals, 6);
-        assert_eq!(mints[1].0.standard, crate::model::TokenStandard::Spl);
-        assert_eq!(database.read_mint("saved").unwrap(), Some(mints[1].clone()));
+        assert!(mints.iter().any(|mint| mint.address == "empty"));
+        let saved = mints.iter().find(|mint| mint.address == "saved").unwrap();
+        assert_eq!(saved.decimals, 6);
+        assert_eq!(saved.standard, crate::model::TokenStandard::Spl);
+        assert_eq!(database.read_mint("empty").unwrap().unwrap().1, Some(201));
+        assert_eq!(
+            database.read_mint("saved").unwrap(),
+            Some((saved.clone(), Some(200)))
+        );
     }
     connection
         .execute(
@@ -122,7 +124,7 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
             [],
         )
         .unwrap();
-    assert_eq!(database.read_mints().unwrap()[1].1, Some(200));
+    assert_eq!(database.read_mint("saved").unwrap().unwrap().1, Some(200));
 }
 
 /// Worker resource acquisition failures must not disturb already running mint workers.

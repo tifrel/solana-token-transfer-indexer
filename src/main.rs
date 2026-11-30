@@ -74,9 +74,9 @@ fn init_workers(
     rpc: &RpcClient,
 ) -> Result<Vec<MintIndexerWorker>> {
     let mut workers = Vec::new();
-    for (mint, last_indexed_slot) in database.read_mints()? {
+    for mint in database.read_mints()? {
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, rpc) {
+        match MintIndexerWorker::init(cfg, mint, head_slot, rpc) {
             Ok(worker) => workers.push(worker),
             Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
         }

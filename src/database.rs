@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite_derive::RusqliteFetch;
 
 use crate::{
     Result,
-    model::{Mint, TokenStandard, Transfer, TransferType},
+    model::{Mint, Transfer, TransferType},
 };
 
 /// SQLite connection for registry reads, transfer writes, and replay checkpoints.
@@ -31,29 +32,25 @@ impl Database {
         Ok(())
     }
 
-    /// Load registered mints and their saved replay slots.
-    pub fn read_mints(&self) -> Result<Vec<(Mint, Option<u64>)>> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT address, name, decimals, standard, last_indexed_slot
-             FROM mints ORDER BY address",
-        )?;
-        let mints = statement.query_map([], mint_from_row)?;
-        Ok(mints.collect::<rusqlite::Result<Vec<_>>>()?)
+    /// Load registered mints.
+    pub fn read_mints(&self) -> Result<Vec<Mint>> {
+        Ok(Mint::fetch(&self.connection)?)
     }
 
     /// Return a mint's saved replay slot, initializing it when missing.
     pub fn initialize_start_slot(&self, mint_address: &str, proposed_slot: u64) -> Result<u64> {
         let slot = i64::try_from(proposed_slot)?;
-        let stored: u64 = self
+        let stored = self
             .connection
             .query_row(
                 "UPDATE mints SET last_indexed_slot = COALESCE(last_indexed_slot, ?2)
-                 WHERE address = ?1 RETURNING last_indexed_slot",
+             WHERE address = ?1 RETURNING last_indexed_slot",
                 params![mint_address, slot],
                 |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| format!("unregistered mint {mint_address}"))?;
+
         Ok(stored)
     }
 
@@ -121,29 +118,6 @@ impl Database {
         }
         Ok(())
     }
-}
-
-/// Read a mint and its saved replay slot from a database row.
-fn mint_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Mint, Option<u64>)> {
-    Ok((
-        Mint {
-            address: row.get(0)?,
-            name: row.get(1)?,
-            decimals: row.get(2)?,
-            standard: match row.get::<_, String>(3)?.as_str() {
-                "spl" => TokenStandard::Spl,
-                "token-2022" => TokenStandard::Token2022,
-                value => {
-                    return Err(rusqlite::Error::FromSqlConversionFailure(
-                        3,
-                        rusqlite::types::Type::Text,
-                        format!("unknown token standard {value}").into(),
-                    ));
-                }
-            },
-        },
-        row.get(4)?,
-    ))
 }
 
 #[cfg(test)]

@@ -52,7 +52,7 @@ pub async fn run(
 
 /// Start missing mint workers, stop removed ones, and retry failed workers.
 fn reconcile_workers(
-    mints: Vec<(Mint, Option<u64>)>,
+    mints: Vec<Mint>,
     cfg: &Config,
     head_slot: u64,
     rpc: &RpcClient,
@@ -72,18 +72,18 @@ fn reconcile_workers(
         }
     }
     active.retain(|address, task| {
-        if !mints.iter().any(|(mint, _)| mint.address == *address) {
+        if !mints.iter().any(|mint| mint.address == *address) {
             task.abort();
             return false;
         }
         !task.is_finished()
     });
-    for (mint, last_indexed_slot) in mints {
+    for mint in mints {
         if active.contains_key(&mint.address) {
             continue;
         }
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, rpc) {
+        match MintIndexerWorker::init(cfg, mint, head_slot, rpc) {
             Ok(worker) => {
                 active.insert(address, tasks.spawn(worker.run(cfg.yaml)));
             }

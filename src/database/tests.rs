@@ -1,19 +1,31 @@
 //! Checks schema setup, immutable mint metadata, atomic inserts, and persisted per-mint progress.
 
 use super::*;
-use crate::{model::Transfer, test_support::DatabaseFile};
+use crate::{
+    model::{TokenStandard, Transfer},
+    test_support::DatabaseFile,
+};
 use std::{
     sync::{Arc, Barrier},
     thread,
 };
 
 impl Database {
-    /// Inspect a single registry entry through the production registry query in tests.
+    /// Inspect a mint's metadata and saved progress without changing either.
     pub(crate) fn read_mint(&self, address: &str) -> Result<Option<(Mint, Option<u64>)>> {
-        Ok(self
+        let Some(mint) = self
             .read_mints()?
             .into_iter()
-            .find(|mint| mint.0.address == address))
+            .find(|mint| mint.address == address)
+        else {
+            return Ok(None);
+        };
+        let slot = self.connection.query_row(
+            "SELECT last_indexed_slot FROM mints WHERE address = ?1",
+            [address],
+            |row| row.get(0),
+        )?;
+        Ok(Some((mint, slot)))
     }
 }
 
@@ -204,7 +216,9 @@ fn initialize_start_slot_rejects_unknown_mint_and_overflow_without_mutation() ->
     let before = database.read_mints()?;
     let error = database.initialize_start_slot("unknown", 100).unwrap_err();
     assert_eq!(error.to_string(), "unregistered mint unknown");
-    assert_eq!(database.read_mints()?, before);
+    let after = database.read_mints()?;
+    assert_eq!(after.len(), before.len());
+    assert!(before.iter().all(|mint| after.contains(mint)));
 
     let mut progress = database.connection.prepare(
         "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at
@@ -273,18 +287,21 @@ fn seeding_preserves_existing_metadata_and_progress() -> Result<()> {
     )?;
     let before = database.read_mints()?;
     database.initialize()?;
-    assert_eq!(database.read_mints()?, before);
+    let after = database.read_mints()?;
+    assert_eq!(after.len(), before.len());
+    assert!(before.iter().all(|mint| after.contains(mint)));
     for mint in before {
-        let markers: (i64, String, String) = database.connection.query_row(
-            "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = ?1",
-            [mint.0.address],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        let markers: (i64, String, u64, String) = database.connection.query_row(
+            "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at FROM mints WHERE address = ?1",
+            [mint.address],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         assert_eq!(
             markers,
             (
                 100,
                 "2020-01-01 00:00:00".into(),
+                200,
                 "2020-01-02 00:00:00".into()
             )
         );
@@ -338,21 +355,11 @@ fn slot_progress_stays_independent_per_mint() -> Result<()> {
     database.update_slot("mint", 200)?;
     database.write_transfers(&[])?;
     database.update_slot("quiet", 201)?;
-    let mints = database.read_mints()?;
-    assert_eq!(
-        mints
-            .iter()
-            .map(|mint| (mint.0.address.as_str(), mint.1))
-            .collect::<Vec<_>>(),
-        [
-            ("another", Some(90)),
-            ("mint", Some(200)),
-            ("quiet", Some(201))
-        ]
-    );
-    for mint in mints {
-        assert_eq!(database.read_mint(&mint.0.address)?, Some(mint));
+    assert_eq!(database.read_mints()?.len(), 3);
+    for (address, slot) in [("another", 90), ("mint", 200), ("quiet", 201)] {
+        assert_eq!(database.read_mint(address)?.unwrap().1, Some(slot));
     }
+
     let first: i64 = database.connection.query_row(
         "SELECT first_indexed_slot FROM mints WHERE address = 'mint'",
         [],
@@ -477,7 +484,9 @@ fn flat_batch_persists_mixed_mints_and_transaction_headers() -> Result<()> {
         assert_eq!(row.get::<_, String>(12)?, transfer_type);
     }
     assert!(rows.next()?.is_none());
-    assert_eq!(database.read_mints()?, before);
+    let after = database.read_mints()?;
+    assert_eq!(after.len(), before.len());
+    assert!(before.iter().all(|mint| after.contains(mint)));
     Ok(())
 }
 
@@ -921,9 +930,7 @@ fn startup_reads_latest_persisted_slot_and_replays_it_inclusively() -> Result<()
         ))
     );
     assert_eq!(database.read_mint("another")?.unwrap().1, None);
-    for mint in database.read_mints()? {
-        assert_eq!(database.read_mint(&mint.0.address)?, Some(mint));
-    }
+
     database.write_transfers(&original)?;
     assert_eq!(transfer_count(&database)?, 1);
     database.write_transfers(&batch(

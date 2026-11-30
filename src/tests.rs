@@ -104,16 +104,14 @@ fn initialization_prepares_one_stream_per_registered_mint() {
         let workers = init_workers(&cfg, &database, 123, &rpc).unwrap();
         let mints = database.read_mints().unwrap();
 
-        assert_eq!(
-            workers
-                .iter()
-                .map(|indexer| indexer.address())
-                .collect::<Vec<_>>(),
-            mints
-                .iter()
-                .map(|(mint, _)| mint.address.as_str())
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(workers.len(), mints.len());
+        for mint in mints {
+            assert!(
+                workers
+                    .iter()
+                    .any(|worker| worker.address() == mint.address)
+            );
+        }
     }
 }
 

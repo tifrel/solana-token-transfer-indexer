@@ -42,18 +42,14 @@ impl MintIndexerWorker {
     pub fn init(
         cfg: &crate::Config,
         mint: Mint,
-        last_indexed_slot: Option<u64>,
         head_slot: u64,
         rpc: &RpcClient,
     ) -> crate::Result<Self> {
         let database = Database::connect(&cfg.database_path)?;
-        let last_indexed_slot = match last_indexed_slot {
-            Some(slot) => slot,
-            None => database.initialize_start_slot(
-                &mint.address,
-                head_slot.saturating_sub(cfg.backfill_interval_default),
-            )?,
-        };
+        let last_indexed_slot = database.initialize_start_slot(
+            &mint.address,
+            head_slot.saturating_sub(cfg.backfill_interval_default),
+        )?;
 
         let config = LaserstreamConfig::new(cfg.endpoint.clone(), cfg.api_key.clone());
         // The stream connects only when polled, after any historical backfill.

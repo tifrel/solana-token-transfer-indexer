@@ -39,11 +39,11 @@ fn config(path: &str) -> crate::Config {
 /// Prepare a worker from a registry snapshot and the fixture's RPC settings.
 fn init_worker(
     cfg: &crate::Config,
-    (mint, last_indexed_slot): (Mint, Option<u64>),
+    mint: Mint,
     head_slot: u64,
 ) -> crate::Result<MintIndexerWorker> {
     let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
-    MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, &rpc)
+    MintIndexerWorker::init(cfg, mint, head_slot, &rpc)
 }
 
 /// Build a synthetic successful checked transfer with the metadata needed for owner resolution.
@@ -161,17 +161,25 @@ impl TemporaryDatabase {
     }
 
     /// Load the registry snapshot supplied to worker initialization.
-    fn mint(&self, address: &str) -> (Mint, Option<u64>) {
+    fn mint(&self, address: &str) -> Mint {
         Database::connect(self.path())
             .unwrap()
-            .read_mint(address)
+            .read_mints()
             .unwrap()
+            .into_iter()
+            .find(|mint| mint.address == address)
             .unwrap()
     }
 
     /// Read the same persisted indexing checkpoint used when a worker is initialized.
     fn last_indexed_slot(&self, mint: &str) -> Option<u64> {
-        self.mint(mint).1
+        self.connection()
+            .query_row(
+                "SELECT last_indexed_slot FROM mints WHERE address = ?1",
+                [mint],
+                |row| row.get(0),
+            )
+            .unwrap()
     }
 
     /// Count stored rows independently of the decoder's returned records.
@@ -457,13 +465,18 @@ fn backfill_decision_uses_the_finalized_slot_gap() {
     ] {
         let mut cfg = config(fixture.path());
         cfg.backfill_threshold = threshold;
-        let mut registered = fixture.mint(&mint);
-        registered.1 = Some(indexed_slot);
-        let worker = init_worker(&cfg, registered, head_slot).unwrap();
+        fixture
+            .connection()
+            .execute(
+                "UPDATE mints SET last_indexed_slot = ?1 WHERE address = ?2",
+                params![indexed_slot, &mint],
+            )
+            .unwrap();
+        let worker = init_worker(&cfg, fixture.mint(&mint), head_slot).unwrap();
         assert_eq!(worker.last_indexed_slot, indexed_slot);
         assert_eq!(worker.head_slot, head_slot);
         assert_eq!(worker.needs_backfill(), expected);
-        assert_eq!(fixture.last_indexed_slot(&mint), None);
+        assert_eq!(fixture.last_indexed_slot(&mint), Some(indexed_slot));
         assert_eq!(
             subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
             Some(indexed_slot)
@@ -524,7 +537,7 @@ fn worker_open_does_not_seed_the_registry() {
     let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     assert_eq!(
         indexer.database.read_mints().unwrap(),
-        vec![(indexer.mint.clone(), Some(indexer.last_indexed_slot))]
+        vec![indexer.mint.clone()]
     );
 }
 

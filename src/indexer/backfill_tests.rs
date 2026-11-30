@@ -97,14 +97,13 @@ async fn pages_refresh_head_preserve_indexes_and_handoff_inclusively() {
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
     cfg.backfill_threshold = 100;
-    let mut registered = fixture.mint(&mint);
-    registered.1 = Some(10);
+
     fixture
         .connection()
         .execute("UPDATE mints SET last_indexed_slot = 10", [])
         .unwrap();
-    let mut worker = init_worker(&cfg, registered, initial_head).unwrap();
-    worker.catch_up().await.unwrap();
+    let mut worker = init_worker(&cfg, fixture.mint(&mint), initial_head).unwrap();
+    worker.backfill().await.unwrap();
 
     assert!(!worker.needs_backfill());
     assert_eq!(worker.last_indexed_slot, third_end);
@@ -169,7 +168,7 @@ async fn advancing_head_does_not_keep_backfill_chasing_the_cutoff() {
     cfg.rpc_endpoint = endpoint;
     cfg.backfill_threshold = 100;
     let mut worker = init_worker(&cfg, fixture.mint(&mint), initial_head).unwrap();
-    worker.catch_up().await.unwrap();
+    worker.backfill().await.unwrap();
 
     assert_eq!(worker.head_slot, refreshed_head);
     assert!(!worker.needs_backfill());
@@ -209,7 +208,7 @@ async fn reaching_sampled_head_hands_off_without_another_head_query() {
     cfg.rpc_endpoint = endpoint;
     cfg.backfill_threshold = 0;
     let mut worker = init_worker(&cfg, fixture.mint(&mint), 210).unwrap();
-    worker.catch_up().await.unwrap();
+    worker.backfill().await.unwrap();
 
     assert_eq!(worker.last_indexed_slot, 210);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(210));
@@ -473,9 +472,7 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
         .connection()
         .execute("UPDATE mints SET last_indexed_slot = ?1", [start as i64])?;
     cfg.database_path = historical.path().to_owned();
-    let (metadata, last_indexed_slot) = historical.mint(&mint);
-    let mut historical_worker =
-        MintIndexerWorker::init(&cfg, metadata, last_indexed_slot, end, &rpc)?;
+    let mut historical_worker = MintIndexerWorker::init(&cfg, historical.mint(&mint), end, &rpc)?;
     tokio::time::timeout(
         std::time::Duration::from_secs(150),
         historical_worker.backfill_batch(end),
@@ -484,8 +481,7 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
     assert_eq!(historical.last_indexed_slot(&mint), Some(end));
 
     cfg.database_path = streamed.path().to_owned();
-    let (metadata, last_indexed_slot) = streamed.mint(&mint);
-    let mut stream_worker = MintIndexerWorker::init(&cfg, metadata, last_indexed_slot, end, &rpc)?;
+    let mut stream_worker = MintIndexerWorker::init(&cfg, streamed.mint(&mint), end, &rpc)?;
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while let Some(update) = stream_worker.stream.next().await {
             let update = update?;
