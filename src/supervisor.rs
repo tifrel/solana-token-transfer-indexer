@@ -10,13 +10,13 @@ use crate::{
 
 const REGISTRY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Run prepared workers and periodically discover registry additions, removals, and retry candidates.
+/// Keep one worker running for each registered mint.
 pub async fn run(
     database: Database,
     workers: Vec<MintIndexerWorker>,
     cfg: Config,
     rpc: RpcClient,
-) -> crate::Result<()> {
+) -> Result<()> {
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
     for worker in workers {
@@ -30,7 +30,7 @@ pub async fn run(
 
     loop {
         poll.tick().await;
-        let mints = match tokio::task::block_in_place(|| database.mints()) {
+        let mints = match tokio::task::block_in_place(|| database.read_mints()) {
             Ok(mints) => mints,
             Err(error) => {
                 eprintln!("Could not refresh the mint registry: {error}");
@@ -45,13 +45,13 @@ pub async fn run(
             }
         };
         tokio::task::block_in_place(|| {
-            reconcile(mints, &cfg, head_slot, &rpc, &mut tasks, &mut active)
+            reconcile_workers(mints, &cfg, head_slot, &rpc, &mut tasks, &mut active)
         });
     }
 }
 
-/// Reap completed tasks, cancel removed mints, and initialize only workers that are missing.
-fn reconcile(
+/// Start missing mint workers, stop removed ones, and retry failed workers.
+fn reconcile_workers(
     mints: Vec<(Mint, Option<u64>)>,
     cfg: &Config,
     head_slot: u64,

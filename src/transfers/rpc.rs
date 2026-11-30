@@ -19,7 +19,7 @@ use crate::Result;
 
 const VOTE_PROGRAM: &str = "Vote111111111111111111111111111111111111111";
 
-/// Filter a finalized entry, then normalize only the fields used by `extract_transfers`.
+/// Convert a matching historical transaction into the live decoder's transaction format.
 /// `transaction_index` is the entry's index in the unfiltered block, not the match count.
 pub fn transaction_update(
     slot: u64,
@@ -32,7 +32,7 @@ pub fn transaction_update(
         meta,
         version,
     } = transaction;
-    let meta = meta.ok_or("missing transaction meta; success cannot be established")?;
+    let meta = meta.ok_or("missing transaction metadata")?;
     if meta.err.is_some() {
         return Ok(None);
     }
@@ -163,14 +163,14 @@ pub fn transaction_update(
     }))
 }
 
-/// RPC base58 keys and signatures become the bytes expected by the protobuf decoder.
+/// Decode base58 account addresses or signatures into bytes.
 fn decode_keys(keys: Vec<String>) -> Result<Vec<Vec<u8>>> {
     keys.into_iter()
         .map(|key| Ok(bs58::decode(key).into_vec()?))
         .collect()
 }
 
-/// Keep identity and ownership metadata; transfer amounts come from instruction bytes.
+/// Convert RPC token-account metadata into the shared decoder's balance format.
 fn token_balance(balance: UiTransactionTokenBalance) -> TokenBalance {
     // Amounts are intentionally unused: transfer amounts come from instruction data.
     TokenBalance {

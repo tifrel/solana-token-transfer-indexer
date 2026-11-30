@@ -9,15 +9,14 @@ use crate::{
     model::{Mint, TokenStandard, Transfer, TransferType},
 };
 
-/// A worker's SQLite connection; blocking operations run outside async executor threads.
+/// SQLite connection for registry reads, transfer writes, and replay checkpoints.
 pub struct Database {
     connection: Connection,
 }
 
 impl Database {
-    /// Open a worker connection with foreign keys and contention handling, without running setup.
-    // TODO: converge open and initialize functions
-    pub fn open(path: &str) -> Result<Self> {
+    /// Connect to the transfer database without creating its schema.
+    pub fn connect(path: &str) -> Result<Self> {
         let connection = Connection::open(path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "foreign_keys", true)?;
@@ -25,28 +24,27 @@ impl Database {
         Ok(Self { connection })
     }
 
-    /// Apply database-wide WAL mode, schema, and seed data before starting workers.
+    /// Initialize transfer storage and seed the mint registry.
     pub fn initialize(&self) -> Result<()> {
         self.connection.pragma_update(None, "journal_mode", "WAL")?;
         self.connection.execute_batch(include_str!("schema.sql"))?;
         Ok(())
     }
 
-    /// Load registry metadata and each mint's persisted last indexed slot.
-    // TODO: consistent names. read_mints, read_mint, update_start_slot, write_transfers (instead of persist_transaction), update_slot
-    pub fn mints(&self) -> Result<Vec<(Mint, Option<u64>)>> {
+    /// Load registered mints and their saved replay slots.
+    pub fn read_mints(&self) -> Result<Vec<(Mint, Option<u64>)>> {
         let mut statement = self.connection.prepare_cached(
             "SELECT address, name, decimals, standard, last_indexed_slot
              FROM mints ORDER BY address",
         )?;
-        let mints = statement.query_map([], read_mint)?;
+        let mints = statement.query_map([], mint_from_row)?;
         Ok(mints.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Set a missing replay boundary.
+    /// Return a mint's saved replay slot, initializing it when missing.
     pub fn initialize_start_slot(&self, mint_address: &str, proposed_slot: u64) -> Result<u64> {
         let slot = i64::try_from(proposed_slot)?;
-        let stored: i64 = self
+        let stored: u64 = self
             .connection
             .query_row(
                 "UPDATE mints SET last_indexed_slot = COALESCE(last_indexed_slot, ?2)
@@ -56,7 +54,7 @@ impl Database {
             )
             .optional()?
             .ok_or_else(|| format!("unregistered mint {mint_address}"))?;
-        Ok(stored as u64)
+        Ok(stored)
     }
 
     /// Atomically commit a transfer batch.
@@ -106,8 +104,8 @@ impl Database {
         Ok(())
     }
 
-    /// Advance progress only for finalized slot notifications or completed historical blocks/ranges.
-    pub fn record_slot(&self, mint_address: &str, slot: u64) -> Result<()> {
+    /// Save a mint's indexing progress without moving its last indexed slot backwards.
+    pub fn update_slot(&self, mint_address: &str, slot: u64) -> Result<()> {
         let slot = i64::try_from(slot)?;
         let updated = self.connection.execute(
             "UPDATE mints SET
@@ -125,8 +123,8 @@ impl Database {
     }
 }
 
-/// Convert registry query results into the fixed metadata and replay slot used by a worker.
-fn read_mint(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Mint, Option<u64>)> {
+/// Read a mint and its saved replay slot from a database row.
+fn mint_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Mint, Option<u64>)> {
     Ok((
         Mint {
             address: row.get(0)?,
@@ -144,7 +142,7 @@ fn read_mint(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Mint, Option<u64>)> {
                 }
             },
         },
-        row.get::<_, Option<i64>>(4)?.map(|slot| slot as u64),
+        row.get(4)?,
     ))
 }
 

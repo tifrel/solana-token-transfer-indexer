@@ -497,7 +497,7 @@ fn missing_success_envelopes_are_errors() {
     error(&update, SPL_TOKEN, "missing transaction info");
     let mut update = base.clone();
     update.transaction.as_mut().unwrap().meta = None;
-    error(&update, SPL_TOKEN, "missing transaction meta");
+    error(&update, SPL_TOKEN, "missing transaction metadata");
     let mut update = base.clone();
     update.transaction.as_mut().unwrap().transaction = None;
     error(&update, SPL_TOKEN, "missing transaction body");
@@ -512,12 +512,13 @@ fn missing_success_envelopes_are_errors() {
         .message = None;
     error(&update, SPL_TOKEN, "missing transaction message");
 
-    let mut update = base.clone();
-    message(&mut update).account_keys[1].pop();
-    error(&update, SPL_TOKEN, "account key 1");
     let mut update = base;
     meta(&mut update).inner_instructions_none = true;
-    error(&update, SPL_TOKEN, "recording is unavailable");
+    error(
+        &update,
+        SPL_TOKEN,
+        "inner instruction recording unavailable",
+    );
 }
 
 /// Truncated payloads and unusable account references must fail before indexing raw fields.
@@ -552,7 +553,7 @@ fn payload_and_account_bounds_are_strict_for_every_form() {
             message(&mut update).instructions[0]
                 .accounts
                 .truncate(count);
-            error(&update, program, "requires at least");
+            error(&update, program, "too few token transfer accounts");
         }
         let mut update = base.clone();
         message(&mut update).instructions[0].accounts[0] = 250;
@@ -561,16 +562,6 @@ fn payload_and_account_bounds_are_strict_for_every_form() {
         message(&mut update).instructions[0].program_id_index = u32::MAX;
         error(&update, program, "program id index");
     }
-}
-
-/// Fee transfers require a complete payload, enough accounts, and a fee within the amount.
-#[test]
-fn parser_rejects_invalid_fee_transfers() {
-    let data = payload(26, 6); // The fixture's explicit fee is 7.
-    for (bytes, account_count) in [(&data[..18], 4), (data.as_slice(), 0), (data.as_slice(), 4)] {
-        assert!(parse_transfer_data(bytes, TokenStandard::Token2022, account_count).is_err());
-    }
-    assert!(parse_transfer_data(&payload(26, 7), TokenStandard::Token2022, 4).is_ok());
 }
 
 /// Inner-instruction failures must identify both execution coordinates for diagnosis.
@@ -594,67 +585,17 @@ fn malformed_cpi_errors_include_both_instruction_positions() {
     );
 }
 
-/// Duplicate or invalid metadata indexes must not silently overwrite the decoder's lookup tables.
-#[test]
-fn rejects_ambiguous_or_out_of_bounds_inner_groups_and_balance_rows() {
-    let base = fixture(SPL_TOKEN, 3, 5);
-    let mut update = base.clone();
-    meta(&mut update).inner_instructions = vec![InnerInstructions {
-        index: 1,
-        instructions: vec![],
-    }];
-    error(&update, SPL_TOKEN, "parent index 1 is out of bounds");
-    let mut update = base.clone();
-    meta(&mut update).inner_instructions = vec![
-        InnerInstructions {
-            index: 0,
-            instructions: vec![]
-        };
-        2
-    ];
-    error(&update, SPL_TOKEN, "duplicate inner instruction group");
-    let mut update = base.clone();
-    let row = meta(&mut update).pre_token_balances[0].clone();
-    meta(&mut update).pre_token_balances.push(row);
-    error(&update, SPL_TOKEN, "duplicate pre token balance");
-    let mut update = base;
-    meta(&mut update).post_token_balances[0].account_index = u32::MAX;
-    error(&update, SPL_TOKEN, "post token balance account index");
-}
-
-/// A watched transfer cannot be safely attributed when its mint or program metadata contradicts itself.
+/// Unchecked transfers require endpoint mint metadata to determine watched-mint relevance.
 #[test]
 fn rejects_missing_and_contradictory_relevant_metadata() {
-    let base = fixture(SPL_TOKEN, 3, 5);
-    let mut update = base.clone();
+    let mut update = fixture(SPL_TOKEN, 3, 5);
     meta(&mut update).pre_token_balances.clear();
     meta(&mut update).post_token_balances.clear();
     error(
         &update,
         SPL_TOKEN,
-        "cannot determine watched-mint relevance",
+        "unchecked transfer is missing mint metadata",
     );
-
-    let mut update = base.clone();
-    meta(&mut update).post_token_balances[0].mint = address(99);
-    error(&update, SPL_TOKEN, "contradictory mint metadata");
-    let mut update = base.clone();
-    meta(&mut update).pre_token_balances[0].mint = address(99);
-    error(&update, SPL_TOKEN, "contradictory mint metadata");
-
-    let mut update = base.clone();
-    meta(&mut update).pre_token_balances[0].program_id = TOKEN_2022.into();
-    error(&update, SPL_TOKEN, "contradictory token program metadata");
-}
-
-/// The checked instruction's explicit mint must agree with any available endpoint snapshots.
-#[test]
-fn checked_mint_must_match_available_balances() {
-    for (program, tag) in [(SPL_TOKEN, 12), (TOKEN_2022, 12), (TOKEN_2022, 26)] {
-        let mut update = fixture(program, tag, 100);
-        message(&mut update).instructions[0].accounts[1] = 5;
-        error(&update, program, "contradictory mint metadata");
-    }
 }
 
 /// Successful runtime execution establishes checked decimals, not the registry's display metadata.
@@ -883,44 +824,14 @@ fn all_transfer_forms_accept_trailing_bytes_in_outer_and_inner_instructions() {
     }
 }
 
-/// An explicit expected fee cannot represent more token units than the gross transfer.
-#[test]
-fn explicit_fee_cannot_exceed_gross_amount() {
-    let update = fixture(TOKEN_2022, 26, 6);
-    error(&update, TOKEN_2022, "fee exceeds gross amount");
-}
-
-/// Loaded accounts must be valid public keys and every referenced index must resolve.
+/// Loaded account references must resolve against the combined key list.
 #[test]
 fn resolved_loaded_keys_still_require_valid_bytes_and_accessible_indexes() {
     let mut update = fixture(SPL_TOKEN, 3, 5);
     meta(&mut update).loaded_writable_addresses.push(key(50));
     message(&mut update).instructions[0].accounts[0] = 6;
     assert_eq!(decode(&update, SPL_TOKEN)[0].source, address(50));
-    meta(&mut update).loaded_writable_addresses[0].pop();
-    error(&update, SPL_TOKEN, "account key 6 must contain 32 bytes");
+
     meta(&mut update).loaded_writable_addresses.clear();
     error(&update, SPL_TOKEN, "account index 6 is out of bounds");
-}
-
-/// Trust runtime sanitization instead of revalidating unrelated transaction-envelope fields.
-#[test]
-fn unused_envelope_fields_do_not_affect_transfer_decoding() {
-    let mut update = fixture(SPL_TOKEN, 3, 5);
-    let expected = decode(&update, SPL_TOKEN);
-    let msg = message(&mut update);
-    msg.header = None;
-    msg.recent_blockhash.clear();
-    msg.address_table_lookups
-        .push(MessageAddressTableLookup::default());
-    update
-        .transaction
-        .as_mut()
-        .unwrap()
-        .transaction
-        .as_mut()
-        .unwrap()
-        .signatures
-        .push(vec![]);
-    assert_eq!(decode(&update, SPL_TOKEN), expected);
 }

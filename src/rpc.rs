@@ -13,7 +13,7 @@ use tokio::{
 
 use crate::Result;
 
-// All mint workers share one request budget, rather than each consuming the configured rate.
+// All mint workers share the configured HTTP request budget.
 static NEXT_REQUEST: Mutex<Option<Instant>> = Mutex::const_new(None);
 
 /// Shares an authenticated HTTP connection pool across finalized history requests.
@@ -26,7 +26,7 @@ pub struct RpcClient {
 }
 
 impl RpcClient {
-    /// Replace endpoint credentials so configuration supplies the only API key.
+    /// Initialize an authenticated, rate-limited RPC client.
     pub fn new(endpoint: &str, api_key: &str, max_rps: NonZeroU32, yaml: bool) -> Result<Self> {
         let mut endpoint = Url::parse(endpoint)?;
         if !matches!(endpoint.scheme(), "http" | "https") {
@@ -51,13 +51,13 @@ impl RpcClient {
         })
     }
 
-    /// Compare progress against the same finalized horizon used by the stream.
+    /// Fetch the latest finalized slot.
     pub async fn get_slot(&self) -> Result<u64> {
         self.request("getSlot", json!([{ "commitment": "finalized" }]))
             .await
     }
 
-    /// Enumerate produced blocks; omitted slots in a successful range are skipped slots.
+    /// List produced finalized slots in the requested range.
     pub async fn get_blocks(&self, start: u64, end: u64) -> Result<Vec<u64>> {
         self.request(
             "getBlocks",
@@ -66,7 +66,7 @@ impl RpcClient {
         .await
     }
 
-    /// Fetch raw instructions and resolved addresses; unavailable blocks must stop progress.
+    /// Fetch a finalized block and its complete transaction list.
     pub async fn get_block(&self, slot: u64) -> Result<UiConfirmedBlock> {
         let block: Option<UiConfirmedBlock> = self
             .request(
@@ -84,7 +84,7 @@ impl RpcClient {
         block.ok_or_else(|| format!("getBlock slot {slot}: null block result").into())
     }
 
-    /// Extract the result explicitly: JSON null is a valid result, not a missing field.
+    /// Send a rate-limited JSON-RPC request and decode its result.
     async fn request<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T> {
         let http_error = |error: reqwest::Error| -> crate::Error {
             format!("{method}: {}", error.without_url()).into()
@@ -118,6 +118,7 @@ impl RpcClient {
             )
             .into());
         }
+        // A null result is valid; a missing result is not.
         let result = response
             .get_mut("result")
             .ok_or_else(|| format!("{method}: missing JSON-RPC result"))?

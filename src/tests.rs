@@ -96,13 +96,13 @@ fn initialization_prepares_one_stream_per_registered_mint() {
         yaml: false,
     };
     {
-        let database = crate::database::Database::open(file.path()).unwrap();
+        let database = crate::database::Database::connect(file.path()).unwrap();
         database.initialize().unwrap();
         let rpc =
             crate::rpc::RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)
                 .unwrap();
         let workers = init_workers(&cfg, &database, 123, &rpc).unwrap();
-        let mints = database.mints().unwrap();
+        let mints = database.read_mints().unwrap();
 
         assert_eq!(
             workers

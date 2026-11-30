@@ -56,9 +56,9 @@ fn get_config() -> Result<Config> {
     Ok(Config::builder().env().load()?)
 }
 
-/// Initialize storage and the slot-query client before preparing mint workers.
+/// Initialize the database, shared RPC client, and registered mint workers.
 async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, RpcClient)> {
-    let database = Database::open(&cfg.database_path)?;
+    let database = Database::connect(&cfg.database_path)?;
     database.initialize()?;
     let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
     let head_slot = rpc.get_slot().await?;
@@ -66,7 +66,7 @@ async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, RpcClie
     Ok((database, workers, rpc))
 }
 
-/// Prepare each mint against the same finalized head, without another network lookup.
+/// Initialize a worker for each registered mint.
 fn init_workers(
     cfg: &Config,
     database: &Database,
@@ -74,7 +74,7 @@ fn init_workers(
     rpc: &RpcClient,
 ) -> Result<Vec<MintIndexerWorker>> {
     let mut workers = Vec::new();
-    for (mint, last_indexed_slot) in database.mints()? {
+    for (mint, last_indexed_slot) in database.read_mints()? {
         let address = mint.address.clone();
         match MintIndexerWorker::init(cfg, mint, last_indexed_slot, head_slot, rpc) {
             Ok(worker) => workers.push(worker),
@@ -84,7 +84,7 @@ fn init_workers(
     Ok(workers)
 }
 
-/// Keep configuration and resource acquisition ahead of the long-running processing phase.
+/// Run the transfer indexer for the registered mints.
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = get_config()?;

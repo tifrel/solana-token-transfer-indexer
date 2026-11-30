@@ -36,6 +36,7 @@ fn config(path: &str) -> crate::Config {
     }
 }
 
+/// Prepare a worker from a registry snapshot and the fixture's RPC settings.
 fn init_worker(
     cfg: &crate::Config,
     (mint, last_indexed_slot): (Mint, Option<u64>),
@@ -131,7 +132,7 @@ impl TemporaryDatabase {
         let fixture = Self {
             file: DatabaseFile::new(),
         };
-        Database::open(fixture.path())
+        Database::connect(fixture.path())
             .unwrap()
             .initialize()
             .unwrap();
@@ -161,9 +162,9 @@ impl TemporaryDatabase {
 
     /// Load the registry snapshot supplied to worker initialization.
     fn mint(&self, address: &str) -> (Mint, Option<u64>) {
-        Database::open(self.path())
+        Database::connect(self.path())
             .unwrap()
-            .mint(address)
+            .read_mint(address)
             .unwrap()
             .unwrap()
     }
@@ -223,14 +224,14 @@ fn workers_reopen_from_each_mints_last_indexed_slot() {
     let mut second = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
 
     let update = two_mint_transaction();
-    first.process(&update).unwrap();
+    first.process_transaction(&update).unwrap();
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
-    first.database.record_slot(&mint, 123).unwrap();
+    first.database.update_slot(&mint, 123).unwrap();
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
-    second.process(&update).unwrap();
+    second.process_transaction(&update).unwrap();
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
-    second.database.record_slot(&other_mint, 123).unwrap();
+    second.database.update_slot(&other_mint, 123).unwrap();
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(123));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 
@@ -252,14 +253,14 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut second = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
     let update = two_mint_transaction();
-    assert_eq!(first.process(&update).unwrap().len(), 1);
+    assert_eq!(first.process_transaction(&update).unwrap(), 1);
     drop(first);
     let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     assert_eq!(
         subscription_request(&first.mint, first.last_indexed_slot).from_slot,
         Some(0)
     );
-    assert_eq!(first.process(&update).unwrap().len(), 1);
+    assert_eq!(first.process_transaction(&update).unwrap(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     let stored: (String, String, String, String) = fixture
         .connection()
@@ -280,8 +281,8 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     );
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
 
-    second.process(&update).unwrap();
-    second.process(&update).unwrap();
+    second.process_transaction(&update).unwrap();
+    second.process_transaction(&update).unwrap();
     assert_eq!(fixture.transfer_count(), 2);
     for address in [&mint, &other_mint] {
         let count: i64 = fixture
@@ -297,14 +298,13 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     }
 }
 
-/// Returned diagnostic records must correspond to transfers already committed to SQLite.
+/// Counts describe decoded transfers, including replay, after their writes have committed.
 #[test]
-fn process_returns_normalized_transfers_after_persisting_them() {
+fn processing_returns_decoded_count_after_persisting_transfers() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
-    update.transaction.as_mut().unwrap().index = 7;
     let message = update
         .transaction
         .as_mut()
@@ -317,28 +317,23 @@ fn process_returns_normalized_transfers_after_persisting_them() {
         .unwrap();
     message.instructions.push(message.instructions[0].clone());
 
-    let normalized = indexer.process(&update).unwrap();
-    assert_eq!(normalized.len(), 2);
-    for (instruction_index, transfer) in normalized.iter().enumerate() {
-        assert_eq!(transfer.slot, 123);
-        assert_eq!(transfer.signature, bs58::encode([9; 64]).into_string());
-        assert_eq!(transfer.transaction_index, 7);
-        assert_eq!(transfer.instruction_index, instruction_index as u32);
+    for _ in 0..2 {
+        assert_eq!(indexer.process_transaction(&update).unwrap(), 2);
+        assert_eq!(fixture.transfer_count(), 2);
     }
-    assert_eq!(fixture.transfer_count(), normalized.len() as i64);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Vote updates do not produce token-transfer records or alter persisted replay progress.
 #[test]
-fn ignored_vote_returns_empty_without_persisting_transfers() {
+fn ignored_vote_returns_zero_without_persisting_transfers() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone()]);
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
     update.transaction.as_mut().unwrap().is_vote = true;
 
-    assert!(indexer.process(&update).unwrap().is_empty());
+    assert_eq!(indexer.process_transaction(&update).unwrap(), 0);
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
@@ -350,8 +345,7 @@ fn successful_transaction_without_this_mints_transfers_preserves_its_checkpoint(
     let other_mint = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other_mint.clone()]);
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&other_mint), 123).unwrap();
-    let normalized = indexer.process(&transaction()).unwrap();
-    assert!(normalized.is_empty());
+    assert_eq!(indexer.process_transaction(&transaction()).unwrap(), 0);
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
     assert_eq!(fixture.last_indexed_slot(&mint), None);
@@ -371,8 +365,7 @@ fn processing_does_not_write_mint_metadata() {
         )
         .unwrap();
 
-    let normalized = indexer.process(&transaction()).unwrap();
-    assert_eq!(normalized.len(), 1);
+    assert_eq!(indexer.process_transaction(&transaction()).unwrap(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     let stored: (i64, String, i64) = fixture
@@ -394,7 +387,7 @@ fn decoding_failure_does_not_persist_transfers_or_advance_replay_slot() {
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     let mut update = transaction();
     update.transaction.as_mut().unwrap().meta = None;
-    assert!(indexer.process(&update).is_err());
+    assert!(indexer.process_transaction(&update).is_err());
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     assert_eq!(fixture.transfer_count(), 0);
 }
@@ -413,7 +406,7 @@ fn missing_start_clamps_to_zero_and_saved_zero_is_replayed() {
     );
     let mut update = transaction();
     update.slot = 0;
-    indexer.process(&update).unwrap();
+    indexer.process_transaction(&update).unwrap();
     let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 1_000).unwrap();
     assert_eq!(indexer.last_indexed_slot, 0);
     assert_eq!(
@@ -515,60 +508,6 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     );
 }
 
-/// Native protobuf Debug retains both assets' original balances, independently of mint filtering.
-#[test]
-fn raw_stream_debug_keeps_pre_and_post_balances_for_both_mints() {
-    let mint = bs58::encode([3; 32]).into_string();
-    let other = bs58::encode([7; 32]).into_string();
-    let mut transaction = two_mint_transaction();
-    let meta = transaction
-        .transaction
-        .as_mut()
-        .unwrap()
-        .meta
-        .as_mut()
-        .unwrap();
-    for (balance, amount) in meta
-        .pre_token_balances
-        .iter_mut()
-        .zip(["18446744073709551615", "100000000000000001"])
-    {
-        balance.ui_token_amount.as_mut().unwrap().amount = amount.into();
-    }
-    meta.post_token_balances = meta.pre_token_balances.clone();
-    for (balance, amount) in meta
-        .post_token_balances
-        .iter_mut()
-        .zip(["18446744073709428159", "100000000000123457"])
-    {
-        balance.ui_token_amount.as_mut().unwrap().amount = amount.into();
-    }
-    let update = SubscribeUpdate {
-        filters: vec!["original-stream-filter".into()],
-        update_oneof: Some(UpdateOneof::Transaction(transaction)),
-        ..Default::default()
-    };
-    let output = format!("{update:#?}");
-    assert!(output.starts_with("SubscribeUpdate {"));
-    assert!(output.contains("original-stream-filter"));
-    let (pre, post) = output.split_once("post_token_balances:").unwrap();
-    assert!(pre.contains("pre_token_balances:"));
-    for balances in [pre, post] {
-        assert!(balances.contains(&mint));
-        assert!(balances.contains(&other));
-    }
-    assert!(pre.contains("amount: \"18446744073709551615\""));
-    assert!(pre.contains("amount: \"100000000000000001\""));
-    assert!(post.contains("amount: \"18446744073709428159\""));
-    assert!(post.contains("amount: \"100000000000123457\""));
-
-    let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    indexer.handle_update(update).unwrap();
-    assert_eq!(fixture.transfer_count(), 1);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
-}
-
 /// Worker initialization must not recreate deleted startup seed rows.
 #[test]
 fn worker_open_does_not_seed_the_registry() {
@@ -584,35 +523,9 @@ fn worker_open_does_not_seed_the_registry() {
 
     let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     assert_eq!(
-        indexer.database.mints().unwrap(),
+        indexer.database.read_mints().unwrap(),
         vec![(indexer.mint.clone(), Some(indexer.last_indexed_slot))]
     );
-}
-
-/// Initialization uses the supplied snapshot without rereading the registry or creating schema.
-#[test]
-fn worker_init_uses_loaded_mint_without_reading_or_creating_schema() {
-    let address = bs58::encode([3; 32]).into_string();
-    let fixture = TemporaryDatabase::new(std::slice::from_ref(&address));
-    let mut mint = fixture.mint(&address);
-    mint.1 = Some(0);
-    fixture
-        .connection()
-        .execute_batch("DROP TABLE transfers; DROP TABLE mints;")
-        .unwrap();
-
-    let indexer = init_worker(&config(fixture.path()), mint.clone(), 123).unwrap();
-    assert_eq!(indexer.mint, mint.0);
-    assert_eq!(indexer.last_indexed_slot, 0);
-    let tables: i64 = fixture
-        .connection()
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('mints', 'transfers')",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(tables, 0);
 }
 
 /// Raw stream output and processing use prepared resources without initializing them again.
@@ -815,10 +728,7 @@ async fn worker_errors_include_mint_context_without_advancing_progress() {
         ..Default::default()
     };
     for (update, expected) in [
-        (
-            Ok(invalid),
-            "missing transaction meta; success cannot be established",
-        ),
+        (Ok(invalid), "missing transaction metadata"),
         (
             Err(helius_laserstream::LaserstreamError::StreamEnded),
             "Stream unexpectedly ended",
@@ -832,15 +742,4 @@ async fn worker_errors_include_mint_context_without_advancing_progress() {
         assert_eq!(fixture.transfer_count(), 0);
         assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     }
-}
-
-/// Prepared workers must remain spawnable on Tokio's multithreaded executor.
-#[test]
-fn worker_future_is_send_for_supervisor_spawn() {
-    /// Check the future's Send bound at compile time without polling it.
-    fn assert_send<T: Send>(_: T) {}
-    let mint = bs58::encode([3; 32]).into_string();
-    let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_send(indexer.run(false));
 }

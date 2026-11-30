@@ -7,8 +7,6 @@
 
 pub mod rpc;
 
-use std::collections::HashMap;
-
 use helius_laserstream::{
     grpc::SubscribeUpdateTransaction,
     solana::storage::confirmed_block::{InnerInstruction, TokenBalance},
@@ -39,10 +37,7 @@ pub fn extract_transfers(
     if info.is_vote {
         return Ok(Vec::new());
     }
-    let meta = info
-        .meta
-        .as_ref()
-        .ok_or("missing transaction meta; success cannot be established")?;
+    let meta = info.meta.as_ref().ok_or("missing transaction metadata")?;
     if meta.err.is_some() {
         return Ok(Vec::new());
     }
@@ -70,20 +65,19 @@ pub fn extract_transfers(
         })
         .collect::<Result<Vec<_>>>()?;
     if meta.inner_instructions_none {
-        return Err(
-            "inner instruction recording is unavailable; cannot safely exclude CPI transfers"
-                .into(),
-        );
+        return Err("inner instruction recording unavailable".into());
     }
 
     // account_index addresses the resolved keys, not the token-balance row position.
     // Keep both snapshots: created accounts may appear only post, closed accounts only pre.
     let mut balances = vec![[None; 2]; keys.len()];
-    for (side, snapshot) in [&meta.pre_token_balances, &meta.post_token_balances]
-        .into_iter()
-        .enumerate()
+    for (side, (name, snapshot)) in [
+        ("pre", &meta.pre_token_balances),
+        ("post", &meta.post_token_balances),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let name = if side == 0 { "pre" } else { "post" };
         for balance in snapshot {
             let index = balance.account_index as usize;
             let rows = balances.get_mut(index).ok_or_else(|| {
@@ -97,13 +91,14 @@ pub fn extract_transfers(
         }
     }
     // Each CPI group's index identifies its parent in message.instructions.
-    let mut inner: HashMap<usize, &[InnerInstruction]> = HashMap::new();
+    let mut inner: Vec<Option<&[InnerInstruction]>> = vec![None; message.instructions.len()];
     for group in &meta.inner_instructions {
         let index = group.index as usize;
-        if index >= message.instructions.len() {
-            return Err(format!("inner instruction parent index {index} is out of bounds").into());
-        }
-        if inner.insert(index, &group.instructions).is_some() {
+        let entry = inner
+            .get_mut(index)
+            .ok_or_else(|| format!("inner instruction parent index {index} is out of bounds"))?;
+
+        if entry.replace(&group.instructions).is_some() {
             return Err(
                 format!("duplicate inner instruction group for outer instruction {index}").into(),
             );
@@ -135,7 +130,7 @@ pub fn extract_transfers(
                 )
                 .map_err(|error| format!("outer instruction {outer_index}: {error}"))?,
         );
-        if let Some(instructions) = inner.get(&outer_index) {
+        if let Some(instructions) = inner[outer_index] {
             for (inner_index, instruction) in instructions.iter().enumerate() {
                 transfers.extend(
                     decoder
@@ -169,7 +164,7 @@ struct Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    /// Decode supported token instructions while preserving outer/CPI positions for replay identity.
+    /// Decode a supported instruction into a transfer for the tracked mint.
     fn instruction(
         &self,
         program_index: u32,
@@ -182,11 +177,6 @@ impl Decoder<'_> {
             .keys
             .get(program_index as usize)
             .ok_or_else(|| format!("program id index {program_index} is out of bounds"))?;
-        for index in accounts {
-            if usize::from(*index) >= self.keys.len() {
-                return Err(format!("instruction account index {index} is out of bounds").into());
-            }
-        }
         let standard = match program.as_str() {
             SPL_TOKEN => TokenStandard::Spl,
             TOKEN_2022 => TokenStandard::Token2022,
@@ -214,10 +204,7 @@ impl Decoder<'_> {
             )
             .filter(|mint| !mint.is_empty());
         let Some(mint) = candidates.next() else {
-            return Err(format!(
-                "unchecked transfer has no mint metadata for source {} or destination {}; cannot determine watched-mint relevance",
-                self.keys[source_index], self.keys[destination_index]
-            ).into());
+            return Err("unchecked transfer is missing mint metadata".into());
         };
         // Conflicting snapshots must not hide a watched-mint transfer.
         if candidates.any(|candidate| candidate != mint) {
@@ -227,14 +214,11 @@ impl Decoder<'_> {
             return Ok(None);
         }
         if standard != self.watched_mint.standard {
-            return Err(format!(
-                "token program does not match registered mint standard: expected {:?}, received {standard:?}",
-                self.watched_mint.standard
-            ).into());
+            return Err("token program does not match registered mint standard".into());
         }
-        let source_owner = resolve_metadata(source_rows, mint, program)
+        let source_owner = resolve_account_owner(source_rows, mint, program)
             .map_err(|error| format!("source {}: {error}", self.keys[source_index]))?;
-        let destination_owner = resolve_metadata(destination_rows, mint, program)
+        let destination_owner = resolve_account_owner(destination_rows, mint, program)
             .map_err(|error| format!("destination {}: {error}", self.keys[destination_index]))?;
         Ok(Some(Transfer {
             slot: self.slot,
@@ -261,7 +245,7 @@ struct ParsedTransfer {
     fee: Option<u64>,
 }
 
-/// Parse supported layouts without resolving accounts or consulting mint metadata.
+/// Decode a supported transfer's type, amount, and explicit fee.
 fn parse_transfer_data(
     data: &[u8],
     standard: TokenStandard,
@@ -302,10 +286,7 @@ fn parse_transfer_data(
     };
     // Token unpackers permit trailing bytes; multisig and hooks allow extra accounts.
     if account_count < minimum_accounts {
-        return Err(format!(
-            "token transfer tag {tag} requires at least {minimum_accounts} accounts, received {account_count}"
-        )
-        .into());
+        return Err("too few token transfer accounts".into());
     }
     if fee.is_some_and(|fee| fee > amount) {
         return Err("explicit expected transfer fee exceeds gross amount".into());
@@ -317,25 +298,26 @@ fn parse_transfer_data(
     }))
 }
 
-/// Check account mint/program metadata and prefer pre owners, falling back to post owners.
-fn resolve_metadata(
+/// Find a token account's owner from the transaction's token-balance snapshots.
+fn resolve_account_owner(
     rows: &[Option<&TokenBalance>],
     mint: &str,
     program: &str,
 ) -> Result<Option<String>> {
+    // Prefer the pre-transaction owner when both snapshots provide one.
     let mut owner: Option<&str> = None;
     for balance in rows.iter().flatten() {
         if balance.mint != mint {
             return Err(format!(
-                "contradictory mint metadata: expected {mint}, received {}",
-                balance.mint
+                "contradictory mint metadata: expected {}, received {}",
+                mint, balance.mint
             )
             .into());
         }
         if !balance.program_id.is_empty() && balance.program_id != program {
             return Err(format!(
-                "contradictory token program metadata: expected {program}, received {}",
-                balance.program_id
+                "contradictory token program metadata: expected {}, received {}",
+                program, balance.program_id
             )
             .into());
         }

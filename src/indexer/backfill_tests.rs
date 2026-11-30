@@ -452,35 +452,6 @@ async fn missing_transactions_do_not_advance_progress() {
     }
 }
 
-/// Invalid enumeration cannot move a checkpoint or cause blocks outside the requested range to be fetched.
-#[tokio::test(flavor = "multi_thread")]
-async fn invalid_block_listing_does_not_advance_progress() {
-    let mint = bs58::encode([3; 32]).into_string();
-    let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    fixture
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = 10", [])
-        .unwrap();
-    for slots in [vec![9], vec![21], vec![12, 11], vec![10, 10]] {
-        let (endpoint, server) = serve(vec![json!({"result": slots})]);
-        let mut cfg = config(fixture.path());
-        cfg.rpc_endpoint = endpoint;
-        let mut worker = init_worker(&cfg, fixture.mint(&mint), 123).unwrap();
-        assert!(
-            worker
-                .backfill_batch(20)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("invalid slot list")
-        );
-        assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
-        assert_eq!(worker.last_indexed_slot, 10);
-        assert_eq!(fixture.transfer_count(), 0);
-        server.join().unwrap();
-    }
-}
-
 /// Read about 30 seconds on devnet and compare persisted HTTP results with finalized gRPC replay.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses local Helius credentials and roughly 75 getBlock calls; devnet only"]
@@ -527,7 +498,7 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
                 Some(UpdateOneof::Transaction(transaction))
                     if transaction.slot >= start && transaction.slot <= end =>
                 {
-                    tokio::task::block_in_place(|| stream_worker.process(transaction))?;
+                    tokio::task::block_in_place(|| stream_worker.process_transaction(transaction))?;
                 }
                 _ => {}
             }

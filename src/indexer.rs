@@ -16,7 +16,7 @@ use helius_laserstream::{
 
 use crate::{
     database::Database,
-    model::{Mint, Transfer},
+    model::Mint,
     rpc::RpcClient,
     transfers::{extract_transfers, rpc::transaction_update},
 };
@@ -38,7 +38,7 @@ pub struct MintIndexerWorker {
 }
 
 impl MintIndexerWorker {
-    /// Persist a missing starting boundary and prepare a stream; the SDK connects only when polled.
+    /// Initialize indexing resources for one mint.
     pub fn init(
         cfg: &crate::Config,
         mint: Mint,
@@ -46,7 +46,7 @@ impl MintIndexerWorker {
         head_slot: u64,
         rpc: &RpcClient,
     ) -> crate::Result<Self> {
-        let database = Database::open(&cfg.database_path)?;
+        let database = Database::connect(&cfg.database_path)?;
         let last_indexed_slot = match last_indexed_slot {
             Some(slot) => slot,
             None => database.initialize_start_slot(
@@ -56,6 +56,7 @@ impl MintIndexerWorker {
         };
 
         let config = LaserstreamConfig::new(cfg.endpoint.clone(), cfg.api_key.clone());
+        // The stream connects only when polled, after any historical backfill.
         let (stream, _handle) = subscribe(
             config.clone(),
             subscription_request(&mint, last_indexed_slot),
@@ -72,38 +73,33 @@ impl MintIndexerWorker {
         })
     }
 
-    /// Expose the stable registry key used to prevent duplicate active workers.
+    /// Return the indexed mint's address.
     pub fn address(&self) -> &str {
         &self.mint.address
     }
 
-    /// A decode or database error must stop consumption rather than skip data.
-    fn process(
+    /// Decode and save a transaction's transfers, returning their count.
+    fn process_transaction(
         &mut self,
         transaction: &SubscribeUpdateTransaction,
-    ) -> crate::Result<Vec<Transfer>> {
+    ) -> crate::Result<usize> {
         let transfers = extract_transfers(transaction, &self.mint)?;
         self.database.write_transfers(&transfers)?;
-        Ok(transfers)
+        Ok(transfers.len())
     }
 
     /// Persist finalized slot progress and transfers from one received gRPC update.
     fn handle_update(&mut self, update: SubscribeUpdate) -> crate::Result<()> {
         match update.update_oneof {
             Some(UpdateOneof::Slot(slot)) if slot.status == SlotStatus::SlotFinalized as i32 => {
-                self.database.record_slot(&self.mint.address, slot.slot)?;
+                self.database.update_slot(&self.mint.address, slot.slot)?;
                 self.last_indexed_slot = self.last_indexed_slot.max(slot.slot);
             }
             Some(UpdateOneof::Transaction(transaction)) => {
-                let transfers = self.process(&transaction)?;
-                if transfers.is_empty() {
-                    return Ok(());
-                }
+                let count = self.process_transaction(&transaction)?;
                 eprintln!(
-                    "{} @ {}: {} transfers",
-                    self.mint.name,
-                    transaction.slot,
-                    transfers.len()
+                    "{} @ {}: {count} transfers",
+                    self.mint.name, transaction.slot
                 );
             }
             _ => {}
@@ -111,12 +107,12 @@ impl MintIndexerWorker {
         Ok(())
     }
 
-    /// A slot exactly at the threshold can be replayed by LaserStream; older history needs backfill.
+    /// Determines if a finalized slot gap exceeds the configured threshold.
     fn needs_backfill(&self) -> bool {
         self.head_slot.saturating_sub(self.last_indexed_slot) > self.backfill_threshold
     }
 
-    /// Process one bounded slot range, retaining the unfiltered block's transaction indexes.
+    /// Index finalized transfers in the next historical slot range.
     async fn backfill_batch(&mut self, through_slot: u64) -> crate::Result<()> {
         let start = self.last_indexed_slot;
         let end = through_slot.min(start.saturating_add(BACKFILL_PAGE_SLOTS - 1));
@@ -146,22 +142,21 @@ impl MintIndexerWorker {
                     .transactions
                     .ok_or("getBlock is missing transactions")?;
                 for (index, transaction) in transactions.into_iter().enumerate() {
-                    // The RPC adapter mirrors match_mints, then feeds the unchanged live decoder.
-                    let Some(update) =
+                    // The RPC adapter mirrors match_mints, then uses the shared transfer decoder.
+                    if let Some(update) =
                         transaction_update(slot, index, transaction, &self.mint.address)?
-                    else {
-                        continue;
-                    };
-                    self.process(&update)?;
+                    {
+                        self.process_transaction(&update)?;
+                    }
                 }
-                self.database.record_slot(&self.mint.address, slot)?;
+                self.database.update_slot(&self.mint.address, slot)?;
                 self.last_indexed_slot = slot;
                 Ok(())
             })
             .map_err(|error| format!("historical block {slot}: {error}"))?;
         }
         // A successful getBlocks response also accounts for skipped slots and empty trailing ranges.
-        tokio::task::block_in_place(|| self.database.record_slot(&self.mint.address, end))?;
+        tokio::task::block_in_place(|| self.database.update_slot(&self.mint.address, end))?;
         self.last_indexed_slot = end;
         let elapsed = started.elapsed().as_secs_f64();
         eprintln!(
@@ -173,8 +168,8 @@ impl MintIndexerWorker {
         Ok(())
     }
 
-    /// Refresh the finalized head between pages, then rebuild replay from the committed boundary.
-    async fn catch_up(&mut self) -> crate::Result<()> {
+    /// Backfill older slots until the mint can resume streaming.
+    async fn backfill(&mut self) -> crate::Result<()> {
         if !self.needs_backfill() {
             return Ok(());
         }
@@ -199,9 +194,9 @@ impl MintIndexerWorker {
         Ok(())
     }
 
-    /// Catch up iteratively before polling the prepared stream; errors retain the mint address.
+    /// Catch up the mint's history, then index finalized transfers as they arrive.
     pub async fn run(mut self, yaml: bool) -> crate::Result<()> {
-        self.catch_up()
+        self.backfill()
             .await
             .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
         eprintln!(
