@@ -1,4 +1,4 @@
-//! Registry metadata and normalized transfer records shared by decoding, storage, and output.
+//! Registry metadata and normalized transfer records shared by decoding and storage.
 
 /// Immutable mint properties and persisted indexing progress for its worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum TokenStandard {
 }
 
 /// One transfer instruction; source and destination are token accounts, not wallets.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     pub instruction_index: u32,
     /// Position within the outer instruction's CPI list; absent for an outer transfer.
@@ -36,7 +36,7 @@ pub struct Transfer {
 }
 
 /// A successful transaction and only the transfers belonging to the tracked mint.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransactionTransfers {
     pub slot: u64,
     pub signature: String,

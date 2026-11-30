@@ -2,6 +2,10 @@
 //! Unsupported and confidential instructions are ignored. Only explicit Token-2022
 //! fees are reported; implicit fees cannot be recovered from instruction data.
 //! Successful meta establishes CPI success, so logs (which may be truncated) are unused.
+//! Historical JSON converges through `rpc` into this same gRPC decoder; filtering
+//! happens before normalization, while transfer interpretation stays shared.
+
+pub mod rpc;
 
 use std::collections::HashMap;
 

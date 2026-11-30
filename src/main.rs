@@ -3,6 +3,7 @@
 mod database;
 mod indexer;
 mod model;
+mod rpc;
 mod supervisor;
 mod transfers;
 
@@ -11,6 +12,8 @@ mod test_support;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
+
+use std::num::NonZeroU32;
 
 use confique::Config as _;
 use database::Database;
@@ -26,6 +29,11 @@ struct Config {
     #[config(env = "LASERSTREAM_ENDPOINT")]
     #[config(validate(!endpoint.trim().is_empty(), "must not be empty"))]
     endpoint: String,
+    #[config(env = "HELIUS_RPC_ENDPOINT")]
+    #[config(validate(!rpc_endpoint.trim().is_empty(), "must not be empty"))]
+    rpc_endpoint: String,
+    #[config(env = "HELIUS_MAX_RPS", default = 10)]
+    max_rps: NonZeroU32,
     #[config(env = "DATABASE_PATH")]
     #[config(validate(!database_path.trim().is_empty(), "must not be empty"))]
     #[config(validate(database_path != ":memory:", "must be a file shared by mint workers"))]

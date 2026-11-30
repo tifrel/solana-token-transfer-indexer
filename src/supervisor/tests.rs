@@ -46,6 +46,8 @@ impl TestDatabase {
         Config {
             api_key: "dummy-key".into(),
             endpoint: "invalid-endpoint".into(),
+            rpc_endpoint: "https://example.invalid".into(),
+            max_rps: 10.try_into().unwrap(),
             database_path: self.file.path().to_owned(),
             backfill_threshold: 123,
             backfill_interval_default: 123,

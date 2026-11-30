@@ -18,11 +18,16 @@ use helius_laserstream::{
 };
 use rusqlite::{Connection, params};
 
+#[path = "backfill_tests.rs"]
+mod backfill_tests;
+
 /// Use dummy credentials and an isolated database without requiring local environment settings.
 fn config(path: &str) -> crate::Config {
     crate::Config {
         api_key: "dummy-key".into(),
         endpoint: "https://example.invalid".into(),
+        rpc_endpoint: "https://example.invalid".into(),
+        max_rps: 10.try_into().unwrap(),
         database_path: path.into(),
         backfill_threshold: 123,
         backfill_interval_default: 123,
@@ -447,9 +452,9 @@ fn backfill_decision_uses_the_finalized_slot_gap() {
     }
 }
 
-/// The unimplemented historical path must neither poll LaserStream nor pretend that history is indexed.
+/// An unavailable listed block stops catch-up before streaming or advancing beyond known data.
 #[tokio::test(flavor = "multi_thread")]
-async fn backfill_stub_stops_without_polling_or_advancing_progress() {
+async fn unavailable_historical_block_stops_without_polling_or_advancing_progress() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     fixture
@@ -459,7 +464,12 @@ async fn backfill_stub_stops_without_polling_or_advancing_progress() {
             [&mint],
         )
         .unwrap();
-    let cfg = config(fixture.path());
+    let (endpoint, server) = crate::rpc::tests::serve(vec![
+        serde_json::json!({ "result": [10] }),
+        serde_json::json!({ "result": null }),
+    ]);
+    let mut cfg = config(fixture.path());
+    cfg.rpc_endpoint = endpoint;
     let mut worker = MintIndexerWorker::init(&cfg, fixture.mint(&mint), 1_000).unwrap();
     worker.stream = Box::pin(futures_util::stream::poll_fn(|_| {
         panic!("a mint requiring backfill must not poll its streaming subscription")
@@ -467,37 +477,71 @@ async fn backfill_stub_stops_without_polling_or_advancing_progress() {
     let error = worker.run(false).await.unwrap_err();
     assert_eq!(
         error.to_string(),
-        format!("mint {mint}: historical backfill is not implemented (slots 10..=877)")
+        format!("mint {mint}: getBlock slot 10: null block result")
     );
     assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
     assert_eq!(fixture.transfer_count(), 0);
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0]["params"][0], 10);
+    assert_eq!(
+        requests[0]["params"][1],
+        1_000.min(10 + super::BACKFILL_PAGE_SLOTS - 1)
+    );
 }
 
-/// Debug output contains only the selected mint's normalized records, not protobuf internals.
+/// Native protobuf Debug retains both assets' original balances, independently of mint filtering.
 #[test]
-fn yaml_serializes_normalized_transfers_not_raw_stream_updates() {
+fn raw_stream_debug_keeps_pre_and_post_balances_for_both_mints() {
     let mint = bs58::encode([3; 32]).into_string();
-    let fixture = TemporaryDatabase::new(&[mint.clone()]);
+    let other = bs58::encode([7; 32]).into_string();
+    let mut transaction = two_mint_transaction();
+    let meta = transaction
+        .transaction
+        .as_mut()
+        .unwrap()
+        .meta
+        .as_mut()
+        .unwrap();
+    for (balance, amount) in meta
+        .pre_token_balances
+        .iter_mut()
+        .zip(["18446744073709551615", "100000000000000001"])
+    {
+        balance.ui_token_amount.as_mut().unwrap().amount = amount.into();
+    }
+    meta.post_token_balances = meta.pre_token_balances.clone();
+    for (balance, amount) in meta
+        .post_token_balances
+        .iter_mut()
+        .zip(["18446744073709428159", "100000000000123457"])
+    {
+        balance.ui_token_amount.as_mut().unwrap().amount = amount.into();
+    }
+    let update = SubscribeUpdate {
+        filters: vec!["original-stream-filter".into()],
+        update_oneof: Some(UpdateOneof::Transaction(transaction)),
+        ..Default::default()
+    };
+    let output = format!("{update:#?}");
+    assert!(output.starts_with("SubscribeUpdate {"));
+    assert!(output.contains("original-stream-filter"));
+    let (pre, post) = output.split_once("post_token_balances:").unwrap();
+    assert!(pre.contains("pre_token_balances:"));
+    for balances in [pre, post] {
+        assert!(balances.contains(&mint));
+        assert!(balances.contains(&other));
+    }
+    assert!(pre.contains("amount: \"18446744073709551615\""));
+    assert!(pre.contains("amount: \"100000000000000001\""));
+    assert!(post.contains("amount: \"18446744073709428159\""));
+    assert!(post.contains("amount: \"100000000000123457\""));
+
+    let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     let mut indexer =
         MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    let normalized = indexer.process(&two_mint_transaction()).unwrap().unwrap();
-    let yaml = serde_yaml_ng::to_string(&normalized).unwrap();
-    let output: serde_yaml_ng::Value = serde_yaml_ng::from_str(&yaml).unwrap();
-
-    assert_eq!(output["slot"].as_u64(), Some(123));
-    assert_eq!(
-        output["signature"].as_str(),
-        Some(normalized.signature.as_str())
-    );
-    assert_eq!(output["transfers"].as_sequence().unwrap().len(), 1);
-    let transfer = &output["transfers"][0];
-    assert_eq!(transfer["mint"].as_str(), Some(mint.as_str()));
-    assert_eq!(transfer["amount"].as_u64(), Some(123_456));
-    assert!(transfer.get("decimals").is_none());
-    assert!(transfer.get("standard").is_none());
-    assert!(output.get("transaction").is_none());
-    assert!(output.get("update_oneof").is_none());
+    indexer.handle_update(update).unwrap();
     assert_eq!(fixture.transfer_count(), 1);
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 }
 
 /// Worker initialization must not recreate deleted startup seed rows.
@@ -546,7 +590,7 @@ fn worker_init_uses_loaded_mint_without_reading_or_creating_schema() {
     assert_eq!(tables, 0);
 }
 
-/// Processing and optional YAML output use prepared resources and persist transfers first.
+/// Raw stream output and processing use prepared resources without initializing them again.
 #[tokio::test(flavor = "multi_thread")]
 async fn run_consumes_the_prepared_stream_without_initializing_resources() {
     let mint = bs58::encode([3; 32]).into_string();

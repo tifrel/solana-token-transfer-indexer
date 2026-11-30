@@ -59,12 +59,12 @@ fn reconcile(
 ) {
     while let Some(result) = tasks.try_join_next() {
         match result {
-            Ok(Ok(())) => eprintln!("Mint worker ended; retrying on this registry poll"),
+            Ok(Ok(())) => eprintln!("Worker ended; retrying"),
             Ok(Err(error)) => {
-                eprintln!("Mint worker failed: {error}; retrying on this registry poll")
+                eprintln!("Worker failed: {error}; retrying")
             }
             Err(error) if !error.is_cancelled() => {
-                eprintln!("Mint worker task failed: {error}; retrying on this registry poll");
+                eprintln!("Worker task failed: {error}; retrying");
             }
             Err(_) => {}
         }
