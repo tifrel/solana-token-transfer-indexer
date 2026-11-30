@@ -26,7 +26,7 @@ mod backfill_tests;
 fn config(path: &str) -> crate::Config {
     crate::Config {
         api_key: "dummy-key".into(),
-        endpoint: "https://example.invalid".into(),
+        laserstream_endpoint: "https://example.invalid".into(),
         rpc_endpoint: "https://example.invalid".into(),
         max_rps: 10.try_into().unwrap(),
         database_path: path.into(),

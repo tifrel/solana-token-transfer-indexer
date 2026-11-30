@@ -17,7 +17,6 @@ use std::num::NonZeroU32;
 
 use confique::Config as _;
 use database::Database;
-use indexer::MintIndexerWorker;
 use rpc::RpcClient;
 
 /// Connection settings and optional diagnostic output, resolved before resource creation.
@@ -27,8 +26,8 @@ struct Config {
     #[config(validate(!api_key.trim().is_empty(), "must not be empty"))]
     api_key: String,
     #[config(env = "LASERSTREAM_ENDPOINT")]
-    #[config(validate(!endpoint.trim().is_empty(), "must not be empty"))]
-    endpoint: String,
+    #[config(validate(!laserstream_endpoint.trim().is_empty(), "must not be empty"))]
+    laserstream_endpoint: String,
     #[config(env = "HELIUS_RPC_ENDPOINT")]
     #[config(validate(!rpc_endpoint.trim().is_empty(), "must not be empty"))]
     rpc_endpoint: String,
@@ -56,40 +55,21 @@ fn get_config() -> Result<Config> {
     Ok(Config::builder().env().load()?)
 }
 
-/// Initialize the database, shared RPC client, and registered mint workers.
-async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, RpcClient)> {
+/// Initialize shared indexing resources.
+async fn init(cfg: &Config) -> Result<(Database, u64, RpcClient)> {
     let database = Database::connect(&cfg.database_path)?;
     database.initialize()?;
     let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
     let head_slot = rpc.get_slot().await?;
-    let workers = init_workers(cfg, &database, head_slot, &rpc)?;
-    Ok((database, workers, rpc))
-}
-
-/// Initialize a worker for each registered mint.
-fn init_workers(
-    cfg: &Config,
-    database: &Database,
-    head_slot: u64,
-    rpc: &RpcClient,
-) -> Result<Vec<MintIndexerWorker>> {
-    let mut workers = Vec::new();
-    for mint in database.read_mints()? {
-        let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, head_slot, rpc) {
-            Ok(worker) => workers.push(worker),
-            Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
-        }
-    }
-    Ok(workers)
+    Ok((database, head_slot, rpc))
 }
 
 /// Run the transfer indexer for the registered mints.
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = get_config()?;
-    let (database, workers, rpc) = init(&cfg).await?;
-    supervisor::run(database, workers, cfg, rpc).await
+    let (database, head_slot, rpc) = init(&cfg).await?;
+    supervisor::run(database, head_slot, cfg, rpc).await
 }
 
 #[cfg(test)]

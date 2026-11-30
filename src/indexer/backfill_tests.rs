@@ -456,7 +456,7 @@ async fn missing_transactions_do_not_advance_progress() {
 #[ignore = "uses local Helius credentials and roughly 75 getBlock calls; devnet only"]
 async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
     let mut cfg = crate::get_config()?;
-    if !cfg.rpc_endpoint.contains("devnet") || !cfg.endpoint.contains("devnet") {
+    if !cfg.rpc_endpoint.contains("devnet") || !cfg.laserstream_endpoint.contains("devnet") {
         return Err("this small live check requires devnet HTTP and LaserStream endpoints".into());
     }
     let rpc = crate::rpc::RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;

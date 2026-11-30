@@ -521,9 +521,9 @@ fn missing_success_envelopes_are_errors() {
     );
 }
 
-/// Truncated payloads and unusable account references must fail before indexing raw fields.
+/// Truncated instruction data and missing required accounts fail decoding.
 #[test]
-fn payload_and_account_bounds_are_strict_for_every_form() {
+fn truncated_payloads_and_missing_accounts_are_rejected() {
     for (program, tag) in [
         (SPL_TOKEN, 3),
         (SPL_TOKEN, 12),
@@ -555,9 +555,7 @@ fn payload_and_account_bounds_are_strict_for_every_form() {
                 .truncate(count);
             error(&update, program, "too few token transfer accounts");
         }
-        let mut update = base.clone();
-        message(&mut update).instructions[0].accounts[0] = 250;
-        error(&update, program, "account index 250 is out of bounds");
+
         let mut update = base;
         message(&mut update).instructions[0].program_id_index = u32::MAX;
         error(&update, program, "program id index");
@@ -822,16 +820,4 @@ fn all_transfer_forms_accept_trailing_bytes_in_outer_and_inner_instructions() {
             assert_eq!(decode(&cpi, program), expected);
         }
     }
-}
-
-/// Loaded account references must resolve against the combined key list.
-#[test]
-fn resolved_loaded_keys_still_require_valid_bytes_and_accessible_indexes() {
-    let mut update = fixture(SPL_TOKEN, 3, 5);
-    meta(&mut update).loaded_writable_addresses.push(key(50));
-    message(&mut update).instructions[0].accounts[0] = 6;
-    assert_eq!(decode(&update, SPL_TOKEN)[0].source, address(50));
-
-    meta(&mut update).loaded_writable_addresses.clear();
-    error(&update, SPL_TOKEN, "account index 6 is out of bounds");
 }

@@ -11,22 +11,22 @@ use crate::{
 const REGISTRY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Keep one worker running for each registered mint.
-pub async fn run(
-    database: Database,
-    workers: Vec<MintIndexerWorker>,
-    cfg: Config,
-    rpc: RpcClient,
-) -> Result<()> {
+pub async fn run(database: Database, head_slot: u64, cfg: Config, rpc: RpcClient) -> Result<()> {
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
-    for worker in workers {
-        active.insert(
-            worker.address().to_owned(),
-            tasks.spawn(worker.run(cfg.yaml)),
-        );
-    }
+
+    reconcile_workers(
+        database.read_mints()?,
+        &cfg,
+        head_slot,
+        &rpc,
+        &mut tasks,
+        &mut active,
+    );
+
     let mut poll = tokio::time::interval(REGISTRY_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll.tick().await; // Consume first tick to not immediately re-conciliate
 
     loop {
         poll.tick().await;

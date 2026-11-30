@@ -1,4 +1,4 @@
-//! Checks schema setup, immutable mint metadata, atomic inserts, and persisted per-mint progress.
+//! Checks schema setup, transfer upserts, atomic batches, and persisted per-mint progress.
 
 use super::*;
 use crate::{
@@ -274,7 +274,7 @@ fn initialize_start_slot_preserves_concurrently_initialized_boundary() -> Result
     Ok(())
 }
 
-/// Repeated startup preserves edits to whichever mints are currently seeded.
+/// Seeding preserves existing mint metadata and indexing progress.
 #[test]
 fn seeding_preserves_existing_metadata_and_progress() -> Result<()> {
     let database = Database::connect(":memory:")?;
@@ -537,7 +537,7 @@ fn unregistered_mint_rolls_back_mixed_batch() -> Result<()> {
     Ok(())
 }
 
-/// Instruction variants survive persistence and replay without changing existing rows.
+/// Transfer instruction variants survive storage and repeated writes.
 #[test]
 fn transfer_types_are_persisted_and_preserved_on_replay() -> Result<()> {
     let mut database = database()?;
@@ -642,10 +642,11 @@ fn amounts_and_fees_preserve_full_u64_range() -> Result<()> {
     Ok(())
 }
 
-/// Replay preserves existing rows without collapsing distinct slots or instruction positions.
+/// Replay refreshes matching transfers without merging distinct transaction or instruction keys.
 #[test]
-fn replay_deduplicates_only_matching_composite_primary_key() -> Result<()> {
+fn replay_upserts_only_matching_composite_primary_key() -> Result<()> {
     let mut database = database()?;
+    add_mint(&database, "another", "Another token")?;
     let original = batch(
         10,
         vec![
@@ -672,21 +673,31 @@ fn replay_deduplicates_only_matching_composite_primary_key() -> Result<()> {
         item.transfer_type = TransferType::TransferCheckedWithFee;
         item.amount = 999;
         item.fee = Some(50);
+        item.mint = "another".into();
         item.source = "different".into();
+        item.destination = "different-destination".into();
         item.source_owner = None;
         item.destination_owner = Some("new-owner".into());
     }
     database.write_transfers(&replay)?;
     assert_eq!(transfer_count(&database)?, 4);
-    let unchanged: i64 = database.connection.query_row(
-        "SELECT count(*) FROM transfers WHERE slot_id = 10 AND transaction_index = 4
-         AND amount = '123' AND fee IS NULL AND source = 'source-token-account'
-         AND source_owner = 'source-wallet' AND destination_owner IS NULL
-         AND transfer_type = 'transfer'",
+    let updated: i64 = database.connection.query_row(
+        "SELECT count(*) FROM transfers WHERE slot_id = 10 AND transaction_index = 99
+         AND mint = 'another' AND amount = '999' AND fee = '50' AND source = 'different'
+         AND destination = 'different-destination' AND source_owner IS NULL
+         AND destination_owner = 'new-owner' AND transfer_type = 'transfer_checked_with_fee'",
         [],
         |row| row.get(0),
     )?;
-    assert_eq!(unchanged, 4);
+    assert_eq!(updated, 4);
+    database.write_transfers(&original)?;
+    let restored: i64 = database.connection.query_row(
+        "SELECT count(*) FROM transfers WHERE slot_id = 10 AND fee IS NULL
+         AND source_owner = 'source-wallet' AND destination_owner IS NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(restored, 4);
     let outer: i64 = database.connection.query_row(
         "SELECT inner_instruction_index FROM transfers WHERE instruction_index = 2 AND inner_instruction_index < 0",
         [], |row| row.get(0),
@@ -707,9 +718,9 @@ fn replay_deduplicates_only_matching_composite_primary_key() -> Result<()> {
     Ok(())
 }
 
-/// An insert error rolls back the whole batch across mints and transaction headers.
+/// A failed batch rolls back both inserted transfers and updates to existing transfers.
 #[test]
-fn insert_failure_rolls_back_all_new_transfers() -> Result<()> {
+fn write_failure_rolls_back_inserted_and_updated_transfers() -> Result<()> {
     let mut database = database()?;
     add_mint(&database, "another", "Another token")?;
     database.write_transfers(&batch(9, vec![transfer()]))?;
@@ -719,6 +730,12 @@ fn insert_failure_rolls_back_all_new_transfers() -> Result<()> {
          WHEN NEW.instruction_index = 3 BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;",
     )?;
     let tx = [
+        Transfer {
+            slot: 9,
+            signature: "signature-9".into(),
+            amount: 999,
+            ..transfer()
+        },
         transfer(),
         Transfer {
             mint: "another".into(),
@@ -731,6 +748,12 @@ fn insert_failure_rolls_back_all_new_transfers() -> Result<()> {
     ];
     assert!(database.write_transfers(&tx).is_err());
     assert_eq!(transfer_count(&database)?, 1);
+    let amount: String = database.connection.query_row(
+        "SELECT amount FROM transfers WHERE slot_id = 9",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(amount, "123");
     assert_eq!(database.read_mint("mint")?.unwrap().1, Some(9));
     database
         .connection

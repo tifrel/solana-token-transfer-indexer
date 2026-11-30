@@ -54,8 +54,7 @@ impl Database {
         Ok(stored)
     }
 
-    /// Atomically commit a transfer batch.
-    /// Replay preserves existing transfer rows.
+    /// Atomically insert transfers or update existing transfers with the same instruction key.
     pub fn write_transfers(&mut self, transfers: &[Transfer]) -> Result<()> {
         if transfers.is_empty() {
             return Ok(());
@@ -64,14 +63,23 @@ impl Database {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            // FIXME: on conflict do nothing? on conflict do update FFS.
             let mut insert = write.prepare_cached(
                 "INSERT INTO transfers (
                     slot_id, mint, source, destination, source_owner, destination_owner,
                     amount, fee, signature, transaction_index, instruction_index, inner_instruction_index,
                     transfer_type
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                 ON CONFLICT(slot_id, signature, instruction_index, inner_instruction_index) DO NOTHING",
+                 ON CONFLICT(slot_id, signature, instruction_index, inner_instruction_index)
+                 DO UPDATE SET
+                    mint = excluded.mint,
+                    source = excluded.source,
+                    destination = excluded.destination,
+                    source_owner = excluded.source_owner,
+                    destination_owner = excluded.destination_owner,
+                    amount = excluded.amount,
+                    fee = excluded.fee,
+                    transaction_index = excluded.transaction_index,
+                    transfer_type = excluded.transfer_type",
             )?;
 
             for transfer in transfers {

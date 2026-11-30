@@ -56,7 +56,7 @@ impl TestDatabase {
     fn config(&self) -> Config {
         Config {
             api_key: "dummy-key".into(),
-            endpoint: "invalid-endpoint".into(),
+            laserstream_endpoint: "invalid-endpoint".into(),
             rpc_endpoint: "https://example.invalid".into(),
             max_rps: 10.try_into().unwrap(),
             database_path: self.file.path().to_owned(),

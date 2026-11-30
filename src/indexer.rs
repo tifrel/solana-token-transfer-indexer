@@ -51,7 +51,7 @@ impl MintIndexerWorker {
             head_slot.saturating_sub(cfg.backfill_interval_default),
         )?;
 
-        let config = LaserstreamConfig::new(cfg.endpoint.clone(), cfg.api_key.clone());
+        let config = LaserstreamConfig::new(cfg.laserstream_endpoint.clone(), cfg.api_key.clone());
         // The stream connects only when polled, after any historical backfill.
         let (stream, _handle) = subscribe(
             config.clone(),
