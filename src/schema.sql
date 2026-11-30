@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS transfers (
     -- -1 distinguishes an outer transfer from CPI positions without nullable key fields.
     inner_instruction_index INTEGER NOT NULL CHECK (inner_instruction_index BETWEEN -1 AND 4294967295),
     mint TEXT NOT NULL REFERENCES mints(address),
+    transfer_type TEXT NOT NULL CHECK (transfer_type IN ('transfer', 'transfer_checked', 'transfer_checked_with_fee')),
     source TEXT NOT NULL,
     destination TEXT NOT NULL,
     source_owner TEXT,

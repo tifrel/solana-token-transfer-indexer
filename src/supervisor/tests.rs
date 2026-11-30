@@ -78,10 +78,10 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
         .execute_batch(
             "INSERT INTO transfers (
             slot_id, signature, transaction_index, instruction_index,
-            inner_instruction_index, mint, source, destination, amount
+            inner_instruction_index, mint, source, destination, amount, transfer_type
          ) VALUES
-            (123, 'latest', 0, 0, -1, 'saved', 'source', 'destination', '1'),
-            (120, 'earlier', 0, 0, -1, 'saved', 'source', 'destination', '2');
+            (123, 'latest', 0, 0, -1, 'saved', 'source', 'destination', '1', 'transfer'),
+            (120, 'earlier', 0, 0, -1, 'saved', 'source', 'destination', '2', 'transfer');
          UPDATE mints SET first_indexed_slot = 100, last_indexed_slot = 200 WHERE address = 'saved';
          UPDATE mints SET last_indexed_slot = 201 WHERE address = 'empty';
          CREATE TRIGGER reject_registry_update BEFORE UPDATE ON mints
@@ -106,8 +106,8 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
         .execute(
             "INSERT INTO transfers (
             slot_id, signature, transaction_index, instruction_index,
-            inner_instruction_index, mint, source, destination, amount
-         ) VALUES (124, 'new', 0, 0, -1, 'saved', 'source', 'destination', '3')",
+            inner_instruction_index, mint, source, destination, amount, transfer_type
+         ) VALUES (124, 'new', 0, 0, -1, 'saved', 'source', 'destination', '3', 'transfer')",
             [],
         )
         .unwrap();

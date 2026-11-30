@@ -316,7 +316,7 @@ async fn later_block_success_cannot_skip_an_earlier_fetch_failure() {
     }
 }
 
-/// A decoder failure midway through a block resumes that whole block without duplicating committed rows.
+/// A partial block keeps the previous checkpoint; replay deduplicates its committed transactions.
 #[tokio::test(flavor = "multi_thread")]
 async fn partial_historical_block_is_replayed_after_failure() {
     let mint = bs58::encode([3; 32]).into_string();
@@ -342,7 +342,8 @@ async fn partial_historical_block_is_replayed_after_failure() {
             .to_string()
             .contains("no discriminator")
     );
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(8));
+    assert_eq!(worker.mint.last_indexed_slot, Some(8));
     assert_eq!(fixture.transfer_count(), 1);
     server.join().unwrap();
     drop(worker);
@@ -356,7 +357,7 @@ async fn partial_historical_block_is_replayed_after_failure() {
     restarted.backfill_batch(20).await.unwrap();
     assert_eq!(fixture.transfer_count(), 2);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(20));
-    assert_eq!(server.join().unwrap()[0]["params"][0], 10);
+    assert_eq!(server.join().unwrap()[0]["params"][0], 8);
 }
 
 /// Invalid enumeration cannot move a checkpoint or cause blocks outside the requested range to be fetched.

@@ -18,9 +18,18 @@ pub enum TokenStandard {
     Token2022,
 }
 
+/// The executed instruction variant, independent of the mint's token program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferType {
+    Transfer,
+    TransferChecked,
+    TransferCheckedWithFee,
+}
+
 /// One transfer instruction; source and destination are token accounts, not wallets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
+    pub transfer_type: TransferType,
     pub instruction_index: u32,
     /// Position within the outer instruction's CPI list; absent for an outer transfer.
     pub inner_instruction_index: Option<u32>,

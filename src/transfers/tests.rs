@@ -186,6 +186,12 @@ fn both_programs_and_all_supported_instruction_forms() {
         assert_eq!(
             result.transfers,
             vec![Transfer {
+                transfer_type: match tag {
+                    3 => TransferType::Transfer,
+                    12 => TransferType::TransferChecked,
+                    26 => TransferType::TransferCheckedWithFee,
+                    _ => unreachable!(),
+                },
                 instruction_index: 0,
                 inner_instruction_index: None,
                 mint: address(12),

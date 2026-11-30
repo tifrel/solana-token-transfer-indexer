@@ -16,7 +16,7 @@ use helius_laserstream::{
 
 use crate::{
     Result,
-    model::{Mint, TokenStandard, TransactionTransfers, Transfer},
+    model::{Mint, TokenStandard, TransactionTransfers, Transfer, TransferType},
 };
 
 const SPL_TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -241,6 +241,7 @@ impl Decoder<'_> {
         let destination_owner = resolve_metadata(destination_rows, mint, program)
             .map_err(|error| format!("destination {}: {error}", self.keys[destination_index]))?;
         Ok(Some(Transfer {
+            transfer_type: parsed.transfer_type,
             instruction_index,
             inner_instruction_index,
             mint: mint.to_owned(),
@@ -256,6 +257,7 @@ impl Decoder<'_> {
 
 /// Instruction values only; decimals are present for checked transfers, fees only when explicit.
 struct ParsedTransfer {
+    transfer_type: TransferType,
     amount: u64,
     decimals: Option<u8>,
     fee: Option<u64>,
@@ -272,11 +274,11 @@ fn parse_transfer_data(
         .ok_or("token instruction has no discriminator")?;
     // Byte layouts: [3, amount:u64], [12, amount:u64, decimals:u8],
     // or Token-2022 [26, 1, amount:u64, decimals:u8, fee:u64]; integers are little-endian.
-    let (minimum_data_len, amount_offset) = match tag {
-        3 => (9, 1),   // Transfer
-        12 => (10, 1), // TransferChecked
+    let (minimum_data_len, amount_offset, transfer_type) = match tag {
+        3 => (9, 1, TransferType::Transfer),
+        12 => (10, 1, TransferType::TransferChecked),
         26 if standard == TokenStandard::Token2022 => match data.get(1) {
-            Some(1) => (19, 2), // TransferCheckedWithFee
+            Some(1) => (19, 2, TransferType::TransferCheckedWithFee),
             Some(_) => return Ok(None),
             None => {
                 return Err("TransferFeeExtension is missing its sub-discriminator".into());
@@ -310,6 +312,7 @@ fn parse_transfer_data(
         return Err("explicit expected transfer fee exceeds gross amount".into());
     }
     Ok(Some(ParsedTransfer {
+        transfer_type,
         amount,
         decimals: checked.then(|| data[amount_offset + 8]),
         fee,

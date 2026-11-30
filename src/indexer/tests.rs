@@ -217,9 +217,13 @@ fn workers_reopen_from_each_mints_last_indexed_slot() {
 
     let update = two_mint_transaction();
     first.process(&update).unwrap();
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
+    first.database.record_slot(&mint, 123).unwrap();
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
     second.process(&update).unwrap();
+    assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
+    second.database.record_slot(&other_mint, 123).unwrap();
     assert_eq!(fixture.last_indexed_slot(&other_mint), Some(123));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 
@@ -245,7 +249,7 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     drop(first);
     let mut first =
         MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(subscription_request(&first.mint).from_slot, Some(123));
+    assert_eq!(subscription_request(&first.mint).from_slot, Some(0));
     assert_eq!(first.process(&update).unwrap().unwrap().transfers.len(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     let stored: (String, String, String, String) = fixture
@@ -280,7 +284,7 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
             )
             .unwrap();
         assert_eq!(count, 1);
-        assert_eq!(fixture.last_indexed_slot(address), Some(123));
+        assert_eq!(fixture.last_indexed_slot(address), Some(0));
     }
 }
 
@@ -309,7 +313,7 @@ fn process_returns_normalized_transfers_after_persisting_them() {
     assert_eq!(normalized.slot, 123);
     assert_eq!(normalized.signature, bs58::encode([9; 64]).into_string());
     assert_eq!(fixture.transfer_count(), normalized.transfers.len() as i64);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Vote updates do not produce token-transfer records or alter persisted replay progress.
@@ -327,9 +331,9 @@ fn ignored_vote_returns_none_without_persisting_transfers() {
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
-/// Successfully processing an asset-filter match advances progress even without transfer instructions.
+/// Transactions without matching transfers do not write rows or change slot progress.
 #[test]
-fn successful_transaction_without_this_mints_transfers_advances_its_checkpoint() {
+fn successful_transaction_without_this_mints_transfers_preserves_its_checkpoint() {
     let mint = bs58::encode([3; 32]).into_string();
     let other_mint = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other_mint.clone()]);
@@ -338,11 +342,11 @@ fn successful_transaction_without_this_mints_transfers_advances_its_checkpoint()
     let normalized = indexer.process(&transaction()).unwrap().unwrap();
     assert!(normalized.transfers.is_empty());
     assert_eq!(fixture.transfer_count(), 0);
-    assert_eq!(fixture.last_indexed_slot(&other_mint), Some(123));
+    assert_eq!(fixture.last_indexed_slot(&other_mint), Some(0));
     assert_eq!(fixture.last_indexed_slot(&mint), None);
 }
 
-/// Database triggers enforce that mint properties stay read-only during transfer processing.
+/// Transfer processing leaves mint metadata and progress entirely untouched.
 #[test]
 fn processing_does_not_write_mint_metadata() {
     let mint = bs58::encode([3; 32]).into_string();
@@ -352,7 +356,7 @@ fn processing_does_not_write_mint_metadata() {
     fixture
         .connection()
         .execute_batch(
-            "CREATE TRIGGER reject_registry_update BEFORE UPDATE OF name, decimals, standard ON mints
+            "CREATE TRIGGER reject_registry_update BEFORE UPDATE ON mints
              BEGIN SELECT RAISE(ABORT, 'registry is read-only'); END;",
         )
         .unwrap();
@@ -360,7 +364,7 @@ fn processing_does_not_write_mint_metadata() {
     let normalized = indexer.process(&transaction()).unwrap().unwrap();
     assert_eq!(normalized.transfers.len(), 1);
     assert_eq!(fixture.transfer_count(), 1);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     let stored: (i64, String, i64) = fixture
         .connection()
         .query_row(
@@ -369,7 +373,7 @@ fn processing_does_not_write_mint_metadata() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(stored, (6, "spl".into(), 123));
+    assert_eq!(stored, (6, "spl".into(), 0));
 }
 
 /// Unusable updates must not leave rows that would move the next restart boundary forward.
@@ -541,7 +545,7 @@ fn raw_stream_debug_keeps_pre_and_post_balances_for_both_mints() {
         MintIndexerWorker::init(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
     indexer.handle_update(update).unwrap();
     assert_eq!(fixture.transfer_count(), 1);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Worker initialization must not recreate deleted startup seed rows.
@@ -614,7 +618,7 @@ async fn run_consumes_the_prepared_stream_without_initializing_resources() {
     let error = indexer.run(true).await.unwrap_err();
     assert!(error.to_string().contains("subscription ended"));
     assert_eq!(fixture.transfer_count(), 1);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
+    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
 }
 
 /// Finalized slot notifications advance quiet mints without transfer rows or checkpoint regression.

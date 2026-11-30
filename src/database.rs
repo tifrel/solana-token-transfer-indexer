@@ -1,4 +1,4 @@
-//! Commits finalized transfers and per-mint indexing progress together.
+//! Stores finalized transfers and checkpoints completed slots separately.
 
 use std::{io, time::Duration};
 
@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{
     Result,
-    model::{Mint, TokenStandard, TransactionTransfers},
+    model::{Mint, TokenStandard, TransactionTransfers, TransferType},
 };
 
 /// A worker's SQLite connection; blocking operations run outside async executor threads.
@@ -57,8 +57,8 @@ impl Database {
         Ok(stored as u64)
     }
 
-    /// Commit transfers and indexing progress atomically, including successful empty batches.
-    /// Replay preserves transfer rows and never moves the mint's last indexed slot backward.
+    /// Commit a transaction's transfers atomically without changing its mint's slot checkpoint.
+    /// Replay preserves existing transfer rows.
     pub fn persist_transaction(
         &mut self,
         mint_address: &str,
@@ -78,6 +78,9 @@ impl Database {
             .into());
         }
 
+        if transaction.transfers.is_empty() {
+            return Ok(());
+        }
         let write = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -85,8 +88,9 @@ impl Database {
             let mut insert = write.prepare_cached(
                 "INSERT INTO transfers (
                     slot_id, mint, source, destination, source_owner, destination_owner,
-                    amount, fee, signature, transaction_index, instruction_index, inner_instruction_index
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    amount, fee, signature, transaction_index, instruction_index, inner_instruction_index,
+                    transfer_type
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(slot_id, signature, instruction_index, inner_instruction_index) DO NOTHING",
             )?;
 
@@ -104,39 +108,36 @@ impl Database {
                     transaction_index,
                     i64::from(transfer.instruction_index),
                     transfer.inner_instruction_index.map_or(-1, i64::from),
+                    match transfer.transfer_type {
+                        TransferType::Transfer => "transfer",
+                        TransferType::TransferChecked => "transfer_checked",
+                        TransferType::TransferCheckedWithFee => "transfer_checked_with_fee",
+                    },
                 ])?;
             }
         }
-        record_indexed_slot(&write, mint_address, slot)?;
+
         write.commit()?;
         Ok(())
     }
 
-    /// Keep quiet mints' replay boundaries current when finalized slot notifications arrive.
+    /// Advance progress only for finalized slot notifications or completed historical blocks/ranges.
     pub fn record_slot(&self, mint_address: &str, slot: u64) -> Result<()> {
-        record_indexed_slot(
-            &self.connection,
-            mint_address,
-            sqlite_integer(slot, "finalized slot")?,
-        )
+        let slot = sqlite_integer(slot, "finalized slot")?;
+        let updated = self.connection.execute(
+            "UPDATE mints SET
+                first_indexed_slot = COALESCE(first_indexed_slot, ?2),
+                first_indexed_at = COALESCE(first_indexed_at, CURRENT_TIMESTAMP),
+                last_indexed_slot = MAX(COALESCE(last_indexed_slot, ?2), ?2),
+                last_indexed_at = CURRENT_TIMESTAMP
+             WHERE address = ?1",
+            params![mint_address, slot],
+        )?;
+        if updated == 0 {
+            return Err(invalid_data(format!("unregistered mint {mint_address}")).into());
+        }
+        Ok(())
     }
-}
-
-/// Share checkpoint updates between standalone slot notifications and atomic transfer writes.
-fn record_indexed_slot(connection: &Connection, mint_address: &str, slot: i64) -> Result<()> {
-    let updated = connection.execute(
-        "UPDATE mints SET
-            first_indexed_slot = COALESCE(first_indexed_slot, ?2),
-            first_indexed_at = COALESCE(first_indexed_at, CURRENT_TIMESTAMP),
-            last_indexed_slot = MAX(COALESCE(last_indexed_slot, ?2), ?2),
-            last_indexed_at = CURRENT_TIMESTAMP
-         WHERE address = ?1",
-        params![mint_address, slot],
-    )?;
-    if updated == 0 {
-        return Err(invalid_data(format!("unregistered mint {mint_address}")).into());
-    }
-    Ok(())
 }
 
 /// Convert registry query results into the fixed metadata and replay slot used by a worker.

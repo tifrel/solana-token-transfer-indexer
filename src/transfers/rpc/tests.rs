@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    model::{Mint, TokenStandard, TransactionTransfers, Transfer},
+    model::{Mint, TokenStandard, TransactionTransfers, Transfer, TransferType},
     transfers::{SPL_TOKEN, TOKEN_2022, extract_transfers},
 };
 use serde_json::json;
@@ -88,6 +88,12 @@ fn normalize(value: Value, watched: &str) -> Result<Option<SubscribeUpdateTransa
 
 fn expected_transfer(tag: u8) -> Transfer {
     Transfer {
+        transfer_type: match tag {
+            3 => TransferType::Transfer,
+            12 => TransferType::TransferChecked,
+            26 => TransferType::TransferCheckedWithFee,
+            _ => unreachable!(),
+        },
         instruction_index: 0,
         inner_instruction_index: None,
         mint: address(12),
