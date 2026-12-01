@@ -90,11 +90,14 @@ pub fn transaction_update(
         return Ok(None);
     }
 
-    let signatures = decode_base58_vec(transaction.signatures)?;
-    let signature = signatures
-        .first()
-        .ok_or("missing transaction signature")?
-        .clone();
+    let signature = bs58::decode(
+        transaction
+            .signatures
+            .into_iter()
+            .next()
+            .ok_or("missing transaction signature")?,
+    )
+    .into_vec()?;
     // JSON null/missing means recording was unavailable; [] means recorded with no CPIs.
     let inner_instructions_none = !meta.inner_instructions.is_some();
     let inner_instructions = meta
@@ -141,14 +144,14 @@ pub fn transaction_update(
         slot,
         transaction: Some(SubscribeUpdateTransactionInfo {
             signature,
-            index: transaction_index.try_into()?,
+            index: transaction_index as u64,
             transaction: Some(Transaction {
-                signatures,
                 message: Some(Message {
                     account_keys: decode_base58_vec(message.account_keys)?,
                     instructions,
                     ..Default::default()
                 }),
+                ..Default::default()
             }),
             meta: Some(TransactionStatusMeta {
                 inner_instructions,
@@ -166,7 +169,7 @@ pub fn transaction_update(
     }))
 }
 
-/// Decode base58 account addresses or signatures into bytes.
+/// Decode base58 account addresses into bytes.
 fn decode_base58_vec(keys: Vec<String>) -> Result<Vec<Vec<u8>>> {
     keys.into_iter()
         .map(|key| Ok(bs58::decode(key).into_vec()?))

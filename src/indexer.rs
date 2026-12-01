@@ -23,7 +23,7 @@ use crate::{
 
 const BACKFILL_PAGE_SLOTS: u64 = 360;
 
-/// Owns one mint's database, historical RPC client, and prepared subscription stream.
+/// Owns one mint's indexing progress, database, RPC client, and subscription settings.
 pub struct MintIndexerWorker {
     database: Database,
     mint: Mint,
@@ -102,6 +102,7 @@ impl MintIndexerWorker {
         let end = through_slot.min(start.saturating_add(BACKFILL_PAGE_SLOTS - 1));
         let started = std::time::Instant::now();
         let slots = self.rpc.get_blocks(start, end).await?;
+        // Checkpoints advance in this order; out-of-order slots could skip unfinished blocks on restart.
         if slots.iter().any(|slot| *slot < start || *slot > end)
             || slots.windows(2).any(|pair| pair[0] >= pair[1])
         {

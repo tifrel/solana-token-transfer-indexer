@@ -55,15 +55,8 @@ pub fn extract_transfers(
         .iter()
         .chain(&meta.loaded_writable_addresses)
         .chain(&meta.loaded_readonly_addresses)
-        .enumerate()
-        .map(|(index, bytes)| {
-            if bytes.len() != 32 {
-                Err(format!("account key {index} must contain 32 bytes").into())
-            } else {
-                Ok(bs58::encode(bytes).into_string())
-            }
-        })
-        .collect::<Result<Vec<_>>>()?;
+        .map(|bytes| bs58::encode(bytes).into_string())
+        .collect::<Vec<_>>();
     if meta.inner_instructions_none {
         return Err("inner instruction recording unavailable".into());
     }
@@ -71,38 +64,18 @@ pub fn extract_transfers(
     // account_index addresses the resolved keys, not the token-balance row position.
     // Keep both snapshots: created accounts may appear only post, closed accounts only pre.
     let mut balances = vec![[None; 2]; keys.len()];
-    for (side, (name, snapshot)) in [
-        ("pre", &meta.pre_token_balances),
-        ("post", &meta.post_token_balances),
-    ]
-    .into_iter()
-    .enumerate()
+    for (side, snapshot) in [&meta.pre_token_balances, &meta.post_token_balances]
+        .into_iter()
+        .enumerate()
     {
         for balance in snapshot {
-            let index = balance.account_index as usize;
-            let rows = balances.get_mut(index).ok_or_else(|| {
-                format!("{name} token balance account index {index} is out of bounds")
-            })?;
-            if rows[side].replace(balance).is_some() {
-                return Err(
-                    format!("duplicate {name} token balance for account index {index}").into(),
-                );
-            }
+            balances[balance.account_index as usize][side] = Some(balance);
         }
     }
     // Each CPI group's index identifies its parent in message.instructions.
     let mut inner: Vec<Option<&[InnerInstruction]>> = vec![None; message.instructions.len()];
     for group in &meta.inner_instructions {
-        let index = group.index as usize;
-        let entry = inner
-            .get_mut(index)
-            .ok_or_else(|| format!("inner instruction parent index {index} is out of bounds"))?;
-
-        if entry.replace(&group.instructions).is_some() {
-            return Err(
-                format!("duplicate inner instruction group for outer instruction {index}").into(),
-            );
-        }
+        inner[group.index as usize] = Some(&group.instructions);
     }
 
     let signature = bs58::encode(&info.signature).into_string();
@@ -118,14 +91,13 @@ pub fn extract_transfers(
     // Outer and inner gRPC instructions share account-index and data layouts;
     // their positions become Transfer's outer/CPI indexes for replay identity.
     for (outer_index, instruction) in message.instructions.iter().enumerate() {
-        let outer_index_u32 = u32::try_from(outer_index)?;
         transfers.extend(
             decoder
                 .instruction(
                     instruction.program_id_index,
                     &instruction.accounts,
                     &instruction.data,
-                    outer_index_u32,
+                    outer_index as u32,
                     None,
                 )
                 .map_err(|error| format!("outer instruction {outer_index}: {error}"))?,
@@ -138,8 +110,8 @@ pub fn extract_transfers(
                             instruction.program_id_index,
                             &instruction.accounts,
                             &instruction.data,
-                            outer_index_u32,
-                            Some(u32::try_from(inner_index)?),
+                            outer_index as u32,
+                            Some(inner_index as u32),
                         )
                         .map_err(|error| {
                             format!(
@@ -182,44 +154,45 @@ impl Decoder<'_> {
             TOKEN_2022 => TokenStandard::Token2022,
             _ => return Ok(None),
         };
-        let Some(parsed) = parse_transfer_data(data, standard, accounts.len())? else {
+        let Some(parsed) = parse_transfer_data(data, standard)? else {
             return Ok(None);
         };
         // instruction.accounts contains key indexes, not public keys:
         // Transfer: [source, destination, authority]; checked: [source, mint, destination, authority].
         let checked = parsed.transfer_type != TransferType::Transfer;
+        let accounts = accounts
+            .get(..if checked { 3 } else { 2 })
+            .filter(|accounts| accounts.iter().all(|&i| usize::from(i) < self.keys.len()))
+            .ok_or("invalid transfer accounts")?;
         let source_index = usize::from(accounts[0]);
         let destination_index = usize::from(accounts[if checked { 2 } else { 1 }]);
         let source_rows = &self.balances[source_index];
         let destination_rows = &self.balances[destination_index];
-        let checked_mint = checked.then(|| self.keys[usize::from(accounts[1])].as_str());
-        let mut candidates = checked_mint
-            .into_iter()
-            .chain(
-                source_rows
-                    .iter()
-                    .chain(destination_rows)
-                    .flatten()
-                    .map(|balance| balance.mint.as_str()),
-            )
-            .filter(|mint| !mint.is_empty());
-        let Some(mint) = candidates.next() else {
-            return Err("unchecked transfer is missing mint metadata".into());
+        let mint = if checked {
+            self.keys[usize::from(accounts[1])].as_str()
+        } else {
+            let mut candidates = source_rows
+                .iter()
+                .chain(destination_rows)
+                .flatten()
+                .map(|balance| balance.mint.as_str())
+                .filter(|mint| !mint.is_empty());
+            let mint = candidates
+                .next()
+                .ok_or("unchecked transfer is missing mint metadata")?;
+            if candidates.any(|candidate| candidate != mint) {
+                return Err("ambiguous mint metadata".into());
+            }
+            mint
         };
-        // Conflicting snapshots must not hide a watched-mint transfer.
-        if candidates.any(|candidate| candidate != mint) {
-            return Err("contradictory mint metadata".into());
-        }
         if mint != self.watched_mint.address {
             return Ok(None);
         }
         if standard != self.watched_mint.standard {
             return Err("token program does not match registered mint standard".into());
         }
-        let source_owner = resolve_account_owner(source_rows, mint, program)
-            .map_err(|error| format!("source {}: {error}", self.keys[source_index]))?;
-        let destination_owner = resolve_account_owner(destination_rows, mint, program)
-            .map_err(|error| format!("destination {}: {error}", self.keys[destination_index]))?;
+        let source_owner = resolve_account_owner(source_rows, mint, program);
+        let destination_owner = resolve_account_owner(destination_rows, mint, program);
         Ok(Some(Transfer {
             slot: self.slot,
             signature: self.signature.clone(),
@@ -246,11 +219,7 @@ struct ParsedTransfer {
 }
 
 /// Decode a supported transfer's type, amount, and explicit fee.
-fn parse_transfer_data(
-    data: &[u8],
-    standard: TokenStandard,
-    account_count: usize,
-) -> Result<Option<ParsedTransfer>> {
+fn parse_transfer_data(data: &[u8], standard: TokenStandard) -> Result<Option<ParsedTransfer>> {
     let tag = *data
         .first()
         .ok_or("token instruction has no discriminator")?;
@@ -279,18 +248,7 @@ fn parse_transfer_data(
         },
         _ => return Ok(None),
     };
-    let minimum_accounts = if transfer_type == TransferType::Transfer {
-        3
-    } else {
-        4
-    };
-    // Token unpackers permit trailing bytes; multisig and hooks allow extra accounts.
-    if account_count < minimum_accounts {
-        return Err("too few token transfer accounts".into());
-    }
-    if fee.is_some_and(|fee| fee > amount) {
-        return Err("explicit expected transfer fee exceeds gross amount".into());
-    }
+
     Ok(Some(ParsedTransfer {
         transfer_type,
         amount,
@@ -303,29 +261,16 @@ fn resolve_account_owner(
     rows: &[Option<&TokenBalance>],
     mint: &str,
     program: &str,
-) -> Result<Option<String>> {
-    // Prefer the pre-transaction owner when both snapshots provide one.
-    let mut owner: Option<&str> = None;
-    for balance in rows.iter().flatten() {
-        if balance.mint != mint {
-            return Err(format!(
-                "contradictory mint metadata: expected {}, received {}",
-                mint, balance.mint
-            )
-            .into());
-        }
-        if !balance.program_id.is_empty() && balance.program_id != program {
-            return Err(format!(
-                "contradictory token program metadata: expected {}, received {}",
-                program, balance.program_id
-            )
-            .into());
-        }
-        if owner.is_none() && !balance.owner.is_empty() {
-            owner = Some(&balance.owner);
-        }
-    }
-    Ok(owner.map(str::to_owned))
+) -> Option<String> {
+    // Prefer an applicable pre-transaction owner, falling back to post-transaction metadata.
+    rows.iter()
+        .flatten()
+        .find(|balance| {
+            balance.mint == mint
+                && (balance.program_id.is_empty() || balance.program_id == program)
+                && !balance.owner.is_empty()
+        })
+        .map(|balance| balance.owner.clone())
 }
 
 #[cfg(test)]

@@ -49,16 +49,15 @@ fn init_worker(
 /// Build a synthetic successful checked transfer with the metadata needed for owner resolution.
 fn transaction() -> SubscribeUpdateTransaction {
     let mint = vec![3; 32];
-    let signature = vec![9; 64];
+
     let mut data = vec![12];
     data.extend_from_slice(&123_456_u64.to_le_bytes());
     data.push(6);
     SubscribeUpdateTransaction {
         slot: 123,
         transaction: Some(SubscribeUpdateTransactionInfo {
-            signature: signature.clone(),
+            signature: vec![9; 64],
             transaction: Some(Transaction {
-                signatures: vec![signature],
                 message: Some(Message {
                     header: Some(MessageHeader {
                         num_required_signatures: 1,
@@ -81,6 +80,7 @@ fn transaction() -> SubscribeUpdateTransaction {
                     }],
                     ..Default::default()
                 }),
+                ..Default::default()
             }),
             meta: Some(TransactionStatusMeta {
                 pre_token_balances: vec![TokenBalance {
@@ -387,7 +387,7 @@ fn processing_does_not_write_mint_metadata() {
     assert_eq!(stored, (6, "spl".into(), 0));
 }
 
-/// Unusable updates must not leave rows that would move the next restart boundary forward.
+/// A decoding failure writes no transfers and leaves the checkpoint unchanged.
 #[test]
 fn decoding_failure_does_not_persist_transfers_or_advance_replay_slot() {
     let mint = bs58::encode([3; 32]).into_string();
@@ -619,7 +619,7 @@ fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
     let info = second.transaction.as_mut().unwrap();
     info.signature = vec![8; 64];
     info.index = 1;
-    info.transaction.as_mut().unwrap().signatures = vec![info.signature.clone()];
+
     let second = SubscribeUpdate {
         update_oneof: Some(UpdateOneof::Transaction(second)),
         ..Default::default()

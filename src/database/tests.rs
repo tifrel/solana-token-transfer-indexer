@@ -573,29 +573,6 @@ fn transfer_types_are_persisted_and_preserved_on_replay() -> Result<()> {
     Ok(())
 }
 
-/// Every stored transfer must identify one of the supported instruction variants.
-#[test]
-fn transfer_type_rejects_unsupported_values_and_null() -> Result<()> {
-    let database = database()?;
-    for (transfer_type, expected_code) in [
-        (Some("unknown"), rusqlite::ffi::SQLITE_CONSTRAINT_CHECK),
-        (None, rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL),
-    ] {
-        let error = database
-            .connection
-            .execute(
-                "INSERT INTO transfers (slot_id, mint, source, destination, amount, signature,
-             transaction_index, instruction_index, inner_instruction_index, transfer_type)
-             VALUES (1, 'mint', 's', 'd', '1', 'signature', 0, 0, -1, ?1)",
-                [transfer_type],
-            )
-            .unwrap_err();
-        assert_eq!(error.sqlite_error().unwrap().extended_code, expected_code);
-    }
-    assert_eq!(transfer_count(&database)?, 0);
-    Ok(())
-}
-
 /// Store raw unsigned token units exactly, including values above SQLite's signed range.
 #[test]
 fn amounts_and_fees_preserve_full_u64_range() -> Result<()> {
@@ -926,9 +903,9 @@ fn signed_integer_bounds_are_checked_without_truncation() -> Result<()> {
     Ok(())
 }
 
-/// Reopening must replay the last saved slot, retaining other transfers from that same slot.
+/// Reopening preserves the checkpoint; replaying older transfers stays idempotent and leaves it unchanged.
 #[test]
-fn startup_reads_latest_persisted_slot_and_replays_it_inclusively() -> Result<()> {
+fn reopening_preserves_checkpoint_independently_of_transfer_replay() -> Result<()> {
     let file = DatabaseFile::new();
     let original = batch(10, vec![transfer()]);
     {

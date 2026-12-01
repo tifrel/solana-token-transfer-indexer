@@ -39,13 +39,12 @@ impl Database {
 
     /// Return a mint's saved replay slot, initializing it when missing.
     pub fn initialize_start_slot(&self, mint_address: &str, proposed_slot: u64) -> Result<u64> {
-        let slot = i64::try_from(proposed_slot)?;
         let stored = self
             .connection
             .query_row(
                 "UPDATE mints SET last_indexed_slot = COALESCE(last_indexed_slot, ?2)
              WHERE address = ?1 RETURNING last_indexed_slot",
-                params![mint_address, slot],
+                params![mint_address, proposed_slot],
                 |row| row.get(0),
             )
             .optional()?
@@ -84,7 +83,7 @@ impl Database {
 
             for transfer in transfers {
                 insert.execute(params![
-                    i64::try_from(transfer.slot)?,
+                    transfer.slot,
                     transfer.mint,
                     transfer.source,
                     transfer.destination,
@@ -93,8 +92,8 @@ impl Database {
                     transfer.amount.to_string(),
                     transfer.fee.map(|fee| fee.to_string()),
                     transfer.signature,
-                    i64::try_from(transfer.transaction_index)?,
-                    i64::from(transfer.instruction_index),
+                    transfer.transaction_index,
+                    transfer.instruction_index,
                     transfer.inner_instruction_index.map_or(-1, i64::from),
                     match transfer.transfer_type {
                         TransferType::Transfer => "transfer",
@@ -111,7 +110,6 @@ impl Database {
 
     /// Save a mint's indexing progress without moving its last indexed slot backwards.
     pub fn update_slot(&self, mint_address: &str, slot: u64) -> Result<()> {
-        let slot = i64::try_from(slot)?;
         let updated = self.connection.execute(
             "UPDATE mints SET
                 first_indexed_slot = COALESCE(first_indexed_slot, ?2),

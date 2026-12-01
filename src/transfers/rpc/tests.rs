@@ -149,7 +149,6 @@ fn json_and_native_grpc_converge_on_shared_decoder() {
                 signature: vec![7; 64],
                 index: 42,
                 transaction: Some(Transaction {
-                    signatures: vec![vec![7; 64]],
                     message: Some(Message {
                         account_keys: keys,
                         instructions: vec![CompiledInstruction {
@@ -163,6 +162,7 @@ fn json_and_native_grpc_converge_on_shared_decoder() {
                         }],
                         ..Default::default()
                     }),
+                    ..Default::default()
                 }),
                 meta: Some(TransactionStatusMeta {
                     pre_token_balances: balances.clone(),
@@ -546,6 +546,25 @@ fn parsed_inner_instructions_are_rejected() {
     }]);
     let transaction = serde_json::from_value(value).unwrap();
     assert!(transaction_update(123, 42, transaction, &address(12)).is_err());
+}
+
+/// Transfer identity uses only the first signature; additional signatures are not decoded.
+#[test]
+fn first_signature_is_required_and_additional_signatures_are_unused() {
+    let mut value = fixture(SPL_TOKEN, 3);
+    value["transaction"]["signatures"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("!"));
+    let update = normalize(value.clone(), &address(12)).unwrap().unwrap();
+    assert_eq!(
+        extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
+        vec![expected_transfer(3)]
+    );
+
+    value["transaction"]["signatures"] = json!([]);
+    let error = normalize(value, &address(12)).unwrap_err();
+    assert!(error.to_string().contains("missing transaction signature"));
 }
 
 #[test]

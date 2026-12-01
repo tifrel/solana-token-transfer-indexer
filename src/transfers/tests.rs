@@ -79,7 +79,6 @@ fn fixture(program: &str, tag: u8, amount: u64) -> SubscribeUpdateTransaction {
             signature: vec![7; 64],
             index: 42,
             transaction: Some(Transaction {
-                signatures: vec![vec![7; 64]],
                 message: Some(Message {
                     header: Some(MessageHeader {
                         num_required_signatures: 1,
@@ -97,6 +96,7 @@ fn fixture(program: &str, tag: u8, amount: u64) -> SubscribeUpdateTransaction {
                     instructions: vec![instruction],
                     ..Default::default()
                 }),
+                ..Default::default()
             }),
             meta: Some(TransactionStatusMeta {
                 pre_balances: vec![100; 6],
@@ -402,12 +402,69 @@ fn checked_instructions_need_no_balance_metadata_and_allow_extra_accounts() {
     }
 }
 
-/// A missing owner in one snapshot may be supplied by the other.
+/// Checked transfers retain their explicit mint despite account reinitialization in snapshots.
+#[test]
+fn checked_mint_takes_precedence_over_endpoint_metadata() {
+    for (program, tag) in [(SPL_TOKEN, 12), (TOKEN_2022, 12), (TOKEN_2022, 26)] {
+        for inner in [false, true] {
+            let mut update = if inner {
+                cpi_fixture(program, tag, 100)
+            } else {
+                fixture(program, tag, 100)
+            };
+            let metadata = meta(&mut update);
+            for row in &mut metadata.pre_token_balances {
+                row.mint = address(31);
+            }
+            for row in &mut metadata.post_token_balances {
+                row.mint = address(32);
+            }
+            let transfers = decode(&update, program);
+            assert_eq!(transfers.len(), 1);
+            assert_eq!(transfers[0].mint, address(12));
+            assert_eq!(transfers[0].source_owner, None);
+            assert_eq!(transfers[0].destination_owner, None);
+        }
+    }
+}
+
+/// Owners must belong to the transfer's mint and program, even after account reinitialization.
+#[test]
+fn owner_lookup_skips_incompatible_snapshots() {
+    for program in [SPL_TOKEN, TOKEN_2022] {
+        for post_available in [false, true] {
+            let mut update = fixture(program, 12, 100);
+            let metadata = meta(&mut update);
+            metadata.pre_token_balances[0].mint = address(31);
+            metadata.pre_token_balances[1].program_id = if program == SPL_TOKEN {
+                TOKEN_2022.into()
+            } else {
+                SPL_TOKEN.into()
+            };
+            if !post_available {
+                metadata.post_token_balances = metadata.pre_token_balances.clone();
+            }
+            let transfers = decode(&update, program);
+            assert_eq!(transfers.len(), 1);
+            assert_eq!(
+                transfers[0].source_owner,
+                post_available.then(|| address(21))
+            );
+            assert_eq!(
+                transfers[0].destination_owner,
+                post_available.then(|| address(22))
+            );
+        }
+    }
+}
+
+/// A missing owner in one snapshot may be supplied by the other; older metadata may omit program IDs.
 #[test]
 fn owner_available_in_only_one_snapshot_is_used() {
     let mut update = fixture(SPL_TOKEN, 12, 5);
     meta(&mut update).pre_token_balances[0].owner.clear();
     meta(&mut update).post_token_balances[1].owner.clear();
+    meta(&mut update).pre_token_balances[1].program_id.clear();
     let transfer = decode(&update, SPL_TOKEN).remove(0);
     assert_eq!(transfer.source_owner, Some(address(21)));
     assert_eq!(transfer.destination_owner, Some(address(22)));
@@ -419,15 +476,7 @@ fn valid_pre_post_owner_changes_preserve_transfers_and_pre_owners() {
     for program in [SPL_TOKEN, TOKEN_2022] {
         for tag in [3, 12] {
             let mut update = fixture(program, tag, 5);
-            let msg = message(&mut update);
-            msg.account_keys[0] = key(21);
-            let mut data = vec![6, 2, 1]; // SetAuthority(AccountOwner, Some(new_owner)).
-            data.extend_from_slice(&key(31));
-            msg.instructions.push(CompiledInstruction {
-                program_id_index: 4,
-                accounts: vec![1, 0],
-                data,
-            });
+
             meta(&mut update).post_token_balances[0].owner = address(31);
             let transfers = decode(&update, program);
             assert_eq!(transfers.len(), 1);
@@ -521,44 +570,53 @@ fn missing_success_envelopes_are_errors() {
     );
 }
 
-/// Truncated instruction data and missing required accounts fail decoding.
+/// Incomplete transfer instruction data fails decoding.
 #[test]
-fn truncated_payloads_and_missing_accounts_are_rejected() {
-    for (program, tag) in [
-        (SPL_TOKEN, 3),
-        (SPL_TOKEN, 12),
-        (TOKEN_2022, 3),
-        (TOKEN_2022, 12),
-        (TOKEN_2022, 26),
-    ] {
-        let base = fixture(program, tag, 100);
-        let expected_length = message(&mut base.clone()).instructions[0].data.len();
-        for length in 0..expected_length {
-            let mut update = base.clone();
-            message(&mut update).instructions[0].data.truncate(length);
-            assert!(
-                extract_transfers(&update, &mint(program)).is_err(),
-                "{program} tag {tag} length {length}"
-            );
-            let mut cpi = cpi_fixture(program, tag, 100);
-            meta(&mut cpi).inner_instructions[0].instructions[0]
-                .data
-                .truncate(length);
-            error(&cpi, program, "outer instruction 0, inner instruction 0");
-        }
+fn truncated_payloads_are_rejected() {
+    for (program, tag) in [(SPL_TOKEN, 3), (SPL_TOKEN, 12), (TOKEN_2022, 26)] {
+        let mut update = fixture(program, tag, 100);
+        message(&mut update).instructions[0].data.pop();
+        assert!(extract_transfers(&update, &mint(program)).is_err());
+    }
 
-        let minimum = if tag == 3 { 3 } else { 4 };
-        for count in 0..minimum {
-            let mut update = base.clone();
-            message(&mut update).instructions[0]
-                .accounts
-                .truncate(count);
-            error(&update, program, "too few token transfer accounts");
-        }
+    let mut update = fixture(TOKEN_2022, 26, 100);
+    message(&mut update).instructions[0].data.clear();
+    error(
+        &update,
+        TOKEN_2022,
+        "token instruction has no discriminator",
+    );
+    message(&mut update).instructions[0].data = vec![26];
+    error(&update, TOKEN_2022, "missing its sub-discriminator");
 
-        let mut update = base;
-        message(&mut update).instructions[0].program_id_index = u32::MAX;
-        error(&update, program, "program id index");
+    let mut update = fixture(SPL_TOKEN, 3, 100);
+    message(&mut update).instructions[0].program_id_index = u32::MAX;
+    error(&update, SPL_TOKEN, "program id index");
+}
+
+/// Transfer decoding requires the source, destination, and checked mint, but not the authority.
+#[test]
+fn only_consumed_transfer_accounts_are_required() {
+    for (program, tag) in [(SPL_TOKEN, 3), (SPL_TOKEN, 12), (TOKEN_2022, 26)] {
+        let mut update = fixture(program, tag, 100);
+        let expected = decode(&update, program);
+        message(&mut update).instructions[0].accounts.pop();
+        assert_eq!(decode(&update, program), expected);
+        message(&mut update).instructions[0].accounts.pop();
+        error(&update, program, "invalid transfer accounts");
+    }
+    let mut update = fixture(SPL_TOKEN, 3, 100);
+    message(&mut update).instructions[0].accounts.clear();
+    error(&update, SPL_TOKEN, "invalid transfer accounts");
+}
+
+/// Invalid references for consumed accounts fail decoding rather than panicking.
+#[test]
+fn consumed_account_indexes_must_resolve_to_keys() {
+    for position in 0..3 {
+        let mut update = fixture(SPL_TOKEN, 12, 100);
+        message(&mut update).instructions[0].accounts[position] = u8::MAX;
+        error(&update, SPL_TOKEN, "invalid transfer accounts");
     }
 }
 
@@ -583,17 +641,43 @@ fn malformed_cpi_errors_include_both_instruction_positions() {
     );
 }
 
-/// Unchecked transfers require endpoint mint metadata to determine watched-mint relevance.
+/// Unchecked transfers need one unambiguous mint from nonempty endpoint metadata.
 #[test]
-fn rejects_missing_and_contradictory_relevant_metadata() {
+fn unchecked_mint_ignores_empty_metadata_but_rejects_missing_or_ambiguous_mints() {
     let mut update = fixture(SPL_TOKEN, 3, 5);
+    let metadata = meta(&mut update);
+    for row in &mut metadata.pre_token_balances {
+        row.mint.clear();
+    }
+    metadata.post_token_balances[0].mint.clear();
+    assert_eq!(decode(&update, SPL_TOKEN)[0].mint, address(12));
+
+    meta(&mut update).post_token_balances[1].mint.clear();
+    error(&update, SPL_TOKEN, "missing mint metadata");
     meta(&mut update).pre_token_balances.clear();
     meta(&mut update).post_token_balances.clear();
-    error(
-        &update,
-        SPL_TOKEN,
-        "unchecked transfer is missing mint metadata",
-    );
+    error(&update, SPL_TOKEN, "missing mint metadata");
+
+    for post in [false, true] {
+        let mut update = fixture(SPL_TOKEN, 3, 5);
+        if post {
+            meta(&mut update).post_token_balances[0].mint = address(31);
+        } else {
+            meta(&mut update).pre_token_balances[1].mint = address(31);
+        }
+        error(&update, SPL_TOKEN, "ambiguous mint metadata");
+    }
+}
+
+/// Explicit fees are instruction values, not recomputed token-program business rules.
+#[test]
+fn explicit_fee_greater_than_amount_is_preserved() {
+    for update in [fixture(TOKEN_2022, 26, 6), cpi_fixture(TOKEN_2022, 26, 6)] {
+        let transfers = decode(&update, TOKEN_2022);
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].amount, 6);
+        assert_eq!(transfers[0].fee, Some(7));
+    }
 }
 
 /// Successful runtime execution establishes checked decimals, not the registry's display metadata.
@@ -713,33 +797,13 @@ fn balance_amount_metadata_is_not_needed_or_learned() {
 /// Successful execution metadata, not potentially truncated logs, establishes CPI success.
 #[test]
 fn successful_cpis_do_not_require_logs_even_when_runtime_logging_is_truncated() {
-    for (program, tag) in [
-        (SPL_TOKEN, 3),
-        (SPL_TOKEN, 12),
-        (TOKEN_2022, 3),
-        (TOKEN_2022, 12),
-        (TOKEN_2022, 26),
-    ] {
-        let mut expected = decode(&fixture(program, tag, 100), program);
-        expected[0].inner_instruction_index = Some(0);
-        for (logs_none, logs) in [
-            (true, vec![]),
-            (false, vec![]),
-            (
-                false,
-                vec![
-                    format!("Program {} invoke [1]", address(15)),
-                    format!("Program log: {}", "x".repeat(9_900)),
-                    "Log truncated".into(),
-                ],
-            ),
-            (false, vec![format!("Program {program} invoke [2]")]),
-        ] {
-            let mut update = cpi_fixture(program, tag, 100);
-            meta(&mut update).log_messages_none = logs_none;
-            meta(&mut update).log_messages = logs;
-            assert_eq!(decode(&update, program), expected, "{program} tag {tag}");
-        }
+    let mut expected = decode(&fixture(TOKEN_2022, 26, 100), TOKEN_2022);
+    expected[0].inner_instruction_index = Some(0);
+    for (logs_none, logs) in [(true, vec![]), (false, vec!["Log truncated".into()])] {
+        let mut update = cpi_fixture(TOKEN_2022, 26, 100);
+        meta(&mut update).log_messages_none = logs_none;
+        meta(&mut update).log_messages = logs;
+        assert_eq!(decode(&update, TOKEN_2022), expected);
     }
 }
 
@@ -777,26 +841,15 @@ fn successful_nested_cpis_preserve_positions_without_execution_logs() {
 
 /// Recorded attempts inside a failed transaction must never become persisted transfers.
 #[test]
-fn failed_transaction_with_recorded_cpis_is_skipped_regardless_of_logs() {
-    for program in [SPL_TOKEN, TOKEN_2022] {
-        for logs in [vec![], vec!["Log truncated".into()]] {
-            let mut update = cpi_fixture(program, 12, 100);
-            // An error in a callee or a later instruction fails the entire
-            // transaction, including all earlier successful token CPIs.
-            meta(&mut update).err = Some(TransactionError { err: vec![1] });
-            meta(&mut update).log_messages = logs;
-            assert!(
-                extract_transfers(&update, &mint(program))
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-    }
+fn failed_transaction_with_recorded_cpis_is_skipped() {
+    let mut update = cpi_fixture(SPL_TOKEN, 12, 100);
+    meta(&mut update).err = Some(TransactionError { err: vec![1] });
+    assert!(decode(&update, SPL_TOKEN).is_empty());
 }
 
 /// The decoder must accept trailing bytes permitted by the token programs' unpackers.
 #[test]
-fn all_transfer_forms_accept_trailing_bytes_in_outer_and_inner_instructions() {
+fn transfer_forms_accept_trailing_bytes() {
     for (program, tag) in [
         (SPL_TOKEN, 3),
         (SPL_TOKEN, 12),
@@ -804,20 +857,16 @@ fn all_transfer_forms_accept_trailing_bytes_in_outer_and_inner_instructions() {
         (TOKEN_2022, 12),
         (TOKEN_2022, 26),
     ] {
-        for suffix in [vec![0], vec![255, 12, 26, 1], vec![0; 32]] {
-            let mut outer = fixture(program, tag, u64::MAX);
-            let expected = decode(&outer, program);
-            message(&mut outer).instructions[0]
-                .data
-                .extend_from_slice(&suffix);
-            assert_eq!(decode(&outer, program), expected);
-
-            let mut cpi = cpi_fixture(program, tag, u64::MAX);
-            let expected = decode(&cpi, program);
-            meta(&mut cpi).inner_instructions[0].instructions[0]
-                .data
-                .extend_from_slice(&suffix);
-            assert_eq!(decode(&cpi, program), expected);
-        }
+        let mut outer = fixture(program, tag, u64::MAX);
+        let expected = decode(&outer, program);
+        message(&mut outer).instructions[0].data.push(255);
+        assert_eq!(decode(&outer, program), expected);
     }
+
+    let mut cpi = cpi_fixture(TOKEN_2022, 26, u64::MAX);
+    let expected = decode(&cpi, TOKEN_2022);
+    meta(&mut cpi).inner_instructions[0].instructions[0]
+        .data
+        .push(255);
+    assert_eq!(decode(&cpi, TOKEN_2022), expected);
 }

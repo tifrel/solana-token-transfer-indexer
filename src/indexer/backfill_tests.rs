@@ -420,6 +420,30 @@ async fn checkpoint_persistence_failure_keeps_the_last_committed_worker_cursor()
     }
 }
 
+/// Invalid slot lists must be rejected before any block can move the checkpoint past unfinished work.
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_slot_lists_do_not_advance_progress() {
+    for slots in [vec![11, 10], vec![10, 10], vec![9], vec![21]] {
+        let mint = bs58::encode([3; 32]).into_string();
+        let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
+        fixture
+            .connection()
+            .execute("UPDATE mints SET last_indexed_slot = 10", [])
+            .unwrap();
+        let (endpoint, server) = serve(vec![json!({"result": slots})]);
+        let mut cfg = config(fixture.path());
+        cfg.rpc_endpoint = endpoint;
+        let mut worker = init_worker(&cfg, fixture.mint(&mint), 123).unwrap();
+        let error = worker.backfill_batch(20).await.unwrap_err().to_string();
+
+        assert!(error.contains("invalid slot list"), "{error}");
+        assert_eq!(worker.last_indexed_slot, 10);
+        assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
+        assert_eq!(fixture.transfer_count(), 0);
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+}
+
 /// Optional SDK transaction lists must not turn incomplete blocks into completed checkpoints.
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_transactions_do_not_advance_progress() {
