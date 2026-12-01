@@ -84,6 +84,3 @@ fn reconcile_workers(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

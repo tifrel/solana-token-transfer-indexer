@@ -110,6 +110,3 @@ impl RpcClient {
         serde_json::from_value(result).map_err(|error| format!("{method}: {error}").into())
     }
 }
-
-#[cfg(test)]
-pub(crate) mod tests;

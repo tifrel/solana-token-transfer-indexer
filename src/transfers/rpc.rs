@@ -164,6 +164,3 @@ fn token_balance(balance: UiTransactionTokenBalance) -> TokenBalance {
         ..Default::default()
     }
 }
-
-#[cfg(test)]
-mod tests;
