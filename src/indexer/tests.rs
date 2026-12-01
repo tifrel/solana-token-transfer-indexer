@@ -437,11 +437,15 @@ fn default_lookback_is_persisted_once_without_marking_slots_processed() {
         subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
         Some(400)
     );
-    let markers: (Option<i64>, Option<String>, Option<String>) = fixture.connection().query_row(
-        "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = ?1",
-        [&mint], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).unwrap();
-    assert_eq!(markers, (None, None, None));
+    let first_slot: Option<u64> = fixture
+        .connection()
+        .query_row(
+            "SELECT first_indexed_slot FROM mints WHERE address = ?1",
+            [&mint],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(first_slot, None);
 
     cfg.backfill_interval_default = 10;
     let restarted = init_worker(&cfg, fixture.mint(&mint), 900).unwrap();

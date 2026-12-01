@@ -155,11 +155,12 @@ fn known_metadata_is_required_and_progress_is_initially_unset() -> Result<()> {
             None,
         ))
     );
-    let progress: (Option<i64>, Option<String>, Option<i64>, Option<String>) = database.connection.query_row(
-        "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at FROM mints WHERE address = 'mint'",
-        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    let progress: (Option<u64>, Option<u64>) = database.connection.query_row(
+        "SELECT first_indexed_slot, last_indexed_slot FROM mints WHERE address = 'mint'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(progress, (None, None, None, None));
+    assert_eq!(progress, (None, None));
     Ok(())
 }
 
@@ -171,12 +172,12 @@ fn initialize_start_slot_sets_only_missing_boundary() -> Result<()> {
         assert_eq!(database.initialize_start_slot("mint", proposed)?, 100);
     }
     assert_eq!(database.read_mint("mint")?.unwrap().1, Some(100));
-    let markers: (Option<i64>, Option<String>, Option<String>) = database.connection.query_row(
-        "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+    let first_slot: Option<u64> = database.connection.query_row(
+        "SELECT first_indexed_slot FROM mints WHERE address = 'mint'",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| row.get(0),
     )?;
-    assert_eq!(markers, (None, None, None));
+    assert_eq!(first_slot, None);
     assert_eq!(transfer_count(&database)?, 0);
     Ok(())
 }
@@ -187,24 +188,17 @@ fn initialize_start_slot_preserves_completed_progress() -> Result<()> {
     for slot in [0, 300, i64::MAX as u64] {
         let database = database()?;
         database.update_slot("mint", slot)?;
-        database.connection.execute(
-            "UPDATE mints SET first_indexed_at = '2020-01-01', last_indexed_at = '2020-01-02'
-             WHERE address = 'mint'",
-            [],
-        )?;
+
         for proposed in [100, 400] {
             assert_eq!(database.initialize_start_slot("mint", proposed)?, slot);
         }
         assert_eq!(database.read_mint("mint")?.unwrap().1, Some(slot));
-        let markers: (i64, String, String) = database.connection.query_row(
-            "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+        let first_slot: u64 = database.connection.query_row(
+            "SELECT first_indexed_slot FROM mints WHERE address = 'mint'",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| row.get(0),
         )?;
-        assert_eq!(
-            markers,
-            (slot as i64, "2020-01-01".into(), "2020-01-02".into())
-        );
+        assert_eq!(first_slot, slot);
     }
     Ok(())
 }
@@ -221,8 +215,7 @@ fn initialize_start_slot_rejects_unknown_mint_and_overflow_without_mutation() ->
     assert!(before.iter().all(|mint| after.contains(mint)));
 
     let mut progress = database.connection.prepare(
-        "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at
-         FROM mints WHERE address = 'mint'",
+        "SELECT first_indexed_slot, last_indexed_slot FROM mints WHERE address = 'mint'",
     )?;
     for boundary in [None, Some(0_i64), Some(100)] {
         database.connection.execute(
@@ -231,11 +224,9 @@ fn initialize_start_slot_rejects_unknown_mint_and_overflow_without_mutation() ->
         )?;
         for proposed in [i64::MAX as u64 + 1, u64::MAX] {
             assert!(database.initialize_start_slot("mint", proposed).is_err());
-            let stored: (Option<i64>, Option<String>, Option<i64>, Option<String>) = progress
-                .query_row([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?;
-            assert_eq!(stored, (None, None, boundary, None));
+            let stored: (Option<i64>, Option<i64>) =
+                progress.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            assert_eq!(stored, (None, boundary));
         }
     }
     Ok(())
@@ -281,8 +272,7 @@ fn seeding_preserves_existing_metadata_and_progress() -> Result<()> {
     database.initialize()?;
     database.connection.execute(
         "UPDATE mints SET name = 'Custom name', decimals = 9, standard = 'token-2022',
-            first_indexed_slot = 100, first_indexed_at = '2020-01-01 00:00:00',
-            last_indexed_slot = 200, last_indexed_at = '2020-01-02 00:00:00'",
+            first_indexed_slot = 100, last_indexed_slot = 200",
         [],
     )?;
     let before = database.read_mints()?;
@@ -291,20 +281,12 @@ fn seeding_preserves_existing_metadata_and_progress() -> Result<()> {
     assert_eq!(after.len(), before.len());
     assert!(before.iter().all(|mint| after.contains(mint)));
     for mint in before {
-        let markers: (i64, String, u64, String) = database.connection.query_row(
-            "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at FROM mints WHERE address = ?1",
+        let slots: (u64, u64) = database.connection.query_row(
+            "SELECT first_indexed_slot, last_indexed_slot FROM mints WHERE address = ?1",
             [mint.address],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        assert_eq!(
-            markers,
-            (
-                100,
-                "2020-01-01 00:00:00".into(),
-                200,
-                "2020-01-02 00:00:00".into()
-            )
-        );
+        assert_eq!(slots, (100, 200));
     }
     Ok(())
 }
@@ -382,28 +364,19 @@ fn record_slot_updates_only_indexing_progress() -> Result<()> {
     let tx = batch(10, vec![transfer()]);
     database.write_transfers(&tx)?;
     database.update_slot("mint", 10)?;
-    let first_at: String = database.connection.query_row(
-        "SELECT first_indexed_at FROM mints WHERE address = 'mint'",
-        [],
-        |row| row.get(0),
-    )?;
-    database.connection.execute(
-        "UPDATE mints SET last_indexed_at = '1970-01-01' WHERE address = 'mint'",
-        [],
-    )?;
+
     database.write_transfers(&tx)?;
     database.write_transfers(&[])?;
     database.update_slot("mint", 11)?;
     database.write_transfers(&[])?;
     database.update_slot("mint", 9)?;
     assert_eq!(database.read_mint("mint")?, Some((before.0, Some(11))));
-    let dates: (String, String) = database.connection.query_row(
-        "SELECT first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+    let first_slot: u64 = database.connection.query_row(
+        "SELECT first_indexed_slot FROM mints WHERE address = 'mint'",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
-    assert_eq!(dates.0, first_at);
-    assert_ne!(dates.1, "1970-01-01");
+    assert_eq!(first_slot, 10);
     assert_eq!(transfer_count(&database)?, 1);
     Ok(())
 }
@@ -749,20 +722,13 @@ fn write_transfers_succeeds_when_mint_updates_are_blocked() -> Result<()> {
         let mut database = database()?;
         if initialized {
             database.update_slot("mint", 9)?;
-            database.connection.execute(
-                "UPDATE mints SET first_indexed_at = '2020-01-01', last_indexed_at = '2020-01-02'
-                 WHERE address = 'mint'",
-                [],
-            )?;
         }
         let before = database.read_mint("mint")?;
-        let markers: (Option<i64>, Option<String>, Option<i64>, Option<String>) =
-            database.connection.query_row(
-                "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at
-                 FROM mints WHERE address = 'mint'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+        let slots: (Option<u64>, Option<u64>) = database.connection.query_row(
+            "SELECT first_indexed_slot, last_indexed_slot FROM mints WHERE address = 'mint'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         database.connection.execute_batch(
             "CREATE TRIGGER reject_mint_update BEFORE UPDATE ON mints
              BEGIN SELECT RAISE(ABORT, 'test mint update failure'); END;",
@@ -774,14 +740,12 @@ fn write_transfers_succeeds_when_mint_updates_are_blocked() -> Result<()> {
         database.write_transfers(&[])?;
         assert_eq!(transfer_count(&database)?, 1);
         assert_eq!(database.read_mint("mint")?, before);
-        let after: (Option<i64>, Option<String>, Option<i64>, Option<String>) =
-            database.connection.query_row(
-                "SELECT first_indexed_slot, first_indexed_at, last_indexed_slot, last_indexed_at
-                 FROM mints WHERE address = 'mint'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
-        assert_eq!(after, markers);
+        let after: (Option<u64>, Option<u64>) = database.connection.query_row(
+            "SELECT first_indexed_slot, last_indexed_slot FROM mints WHERE address = 'mint'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(after, slots);
     }
     Ok(())
 }
@@ -792,24 +756,18 @@ fn slot_only_progress_preserves_first_markers_and_validates_input() -> Result<()
     let database = database()?;
     let before = database.read_mint("mint")?.unwrap();
     database.update_slot("mint", 0)?;
-    database.connection.execute(
-        "UPDATE mints SET first_indexed_at = '2020-01-01', last_indexed_at = '2020-01-01'
-         WHERE address = 'mint'",
-        [],
-    )?;
+
     database.update_slot("mint", 200)?;
     database.update_slot("mint", 100)?;
     assert!(database.update_slot("unknown", 201).is_err());
     assert!(database.update_slot("mint", u64::MAX).is_err());
     assert_eq!(database.read_mint("mint")?, Some((before.0, Some(200))));
-    let markers: (i64, String, String) = database.connection.query_row(
-        "SELECT first_indexed_slot, first_indexed_at, last_indexed_at FROM mints WHERE address = 'mint'",
+    let first_slot: u64 = database.connection.query_row(
+        "SELECT first_indexed_slot FROM mints WHERE address = 'mint'",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| row.get(0),
     )?;
-    assert_eq!(markers.0, 0);
-    assert_eq!(markers.1, "2020-01-01");
-    assert_ne!(markers.2, "2020-01-01");
+    assert_eq!(first_slot, 0);
     assert_eq!(transfer_count(&database)?, 0);
     Ok(())
 }

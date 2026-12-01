@@ -113,9 +113,7 @@ impl Database {
         let updated = self.connection.execute(
             "UPDATE mints SET
                 first_indexed_slot = COALESCE(first_indexed_slot, ?2),
-                first_indexed_at = COALESCE(first_indexed_at, CURRENT_TIMESTAMP),
-                last_indexed_slot = MAX(COALESCE(last_indexed_slot, ?2), ?2),
-                last_indexed_at = CURRENT_TIMESTAMP
+                last_indexed_slot = MAX(COALESCE(last_indexed_slot, ?2), ?2)
              WHERE address = ?1",
             params![mint_address, slot],
         )?;

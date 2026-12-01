@@ -5,10 +5,7 @@ CREATE TABLE IF NOT EXISTS mints (
     decimals INTEGER NOT NULL CHECK (decimals BETWEEN 0 AND 255),
     standard TEXT NOT NULL CHECK (standard IN ('spl', 'token-2022')),
     first_indexed_slot INTEGER CHECK (first_indexed_slot >= 0),
-    -- SQLite STRICT stores UTC CURRENT_TIMESTAMP values as text.
-    first_indexed_at TEXT,
-    last_indexed_slot INTEGER CHECK (last_indexed_slot >= 0),
-    last_indexed_at TEXT
+    last_indexed_slot INTEGER CHECK (last_indexed_slot >= 0)
 ) STRICT, WITHOUT ROWID;
 
 -- One row per executed transfer instruction, including transfers invoked through CPI.
