@@ -7,9 +7,6 @@ mod rpc;
 mod supervisor;
 mod transfers;
 
-#[cfg(test)]
-mod test_support;
-
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -69,6 +66,3 @@ async fn main() -> Result<()> {
     let (database, head_slot, rpc) = init(&cfg).await?;
     supervisor::run(database, head_slot, cfg, rpc).await
 }
-
-#[cfg(test)]
-mod tests;

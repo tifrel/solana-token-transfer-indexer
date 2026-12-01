@@ -1,6 +1,8 @@
-# Solana transfer indexer
+# Solana token transfer indexer
 
-A Rust PoC that indexes finalized SPL Token and Token-2022 transfers into SQLite. Each mint has an independent worker that catches up through historical RPC (`getBlocks`/`getBlock`), then switches to LaserStream. Persisted slot checkpoints and transfer upserts make restarts replay-safe; new mints can backfill without interrupting existing streams.
+A Rust PoC that indexes finalized SPL Token and Token-2022 transfers into SQLite. Each mint has an independent worker that catches up through historical RPC (`getBlocks`/`getBlock`), then switches to LaserStream. Persisted slot checkpoints and transfer upserts make restarts replay-safe; new mints can backfill without interrupting existing streams:
+
+![Architecture diagram][image2]
 
 ## Configuration
 
@@ -68,6 +70,8 @@ Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh
      VALUES ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', $slot, $slot);"
    ```
 
-   The service polls the registry every five seconds. WSOL starts 300 slots back, backfills, then streams alongside USDC. Rows appear as matching finalized transfers are found. Stop the service and viewer with Ctrl-C.
+   The service polls the registry every five seconds. WSOL starts at the specified slot (or at the default if omitted), backfills if the threshold is surpassed, then streams alongside USDC. As matching finalized transfers are found, rows appear in the SQL-watching shell.
 
 Alternatively, one can could omit the slot when inserting a new mint to use the default fallback, or try a Token-2022 standard mint, such as `9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP`for the WSOL variant.
+
+[image2]: https://x02.me/i/C0WcSn.png

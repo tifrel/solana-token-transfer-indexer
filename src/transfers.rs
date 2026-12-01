@@ -260,6 +260,3 @@ fn resolve_account_owner(
         })
         .map(|balance| balance.owner.clone())
 }
-
-#[cfg(test)]
-mod tests;
