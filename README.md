@@ -6,7 +6,7 @@ A Rust PoC that indexes finalized SPL Token and Token-2022 transfers into SQLite
 
 ## Configuration
 
-Requires Rust/Cargo and Helius RPC and LaserStream access. Create `.env` with the following settings; exported environment variables take precedence. Both endpoints must use the same cluster (devnet for this demo).
+Requires Rust/Cargo, Helius RPC and LaserStream access. Create `.env` with the following settings; exported environment variables take precedence. Both endpoints must use the same cluster.
 
 ```dotenv
 HELIUS_API_KEY=<your-api-key>
@@ -18,11 +18,13 @@ BACKFILL_THRESHOLD=150
 BACKFILL_INTERVAL_DEFAULT=300
 ```
 
-- `HELIUS_MAX_RPS`: positive HTTP requests/second budget shared across all workers; defaults to **10**. Match your Helius plan.
+- `HELIUS_MAX_RPS`: positive HTTP requests/second budget shared across all workers; defaults to 10 (Helius Free Plan, slow). Match your Helius plan.
 - `BACKFILL_THRESHOLD`: gaps larger than this many slots use historical RPC; smaller gaps use LaserStream replay.
-- `BACKFILL_INTERVAL_DEFAULT`: lookback in slots when a mint has no saved starting slot. All settings except RPS are required.
+- `BACKFILL_INTERVAL_DEFAULT`: lookback in slots when a mint has no saved starting slot.
 
-## Short devnet demo
+All settings except `HELIUS_MAX_RPS` are required.
+
+## Short demo
 
 Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh `demo.sqlite`, using the config above.
 
@@ -32,7 +34,7 @@ Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh
    cargo build --release
    ```
 
-2. Get the current slot and bootstrap the database with devnet USDC:
+2. Get the current slot and bootstrap the database with USDC:
 
    ```sh
    slot=$(solana slot --url devnet)
@@ -70,7 +72,7 @@ Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh
      VALUES ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', $slot, $slot);"
    ```
 
-   The service polls the registry every five seconds. WSOL starts at the specified slot (or at the default if omitted), backfills if the threshold is surpassed, then streams alongside USDC. As matching finalized transfers are found, rows appear in the SQL-watching shell.
+   The service polls the registry every five seconds. WSOL starts at the specified slot (or at the default if omitted), backfills if the threshold is surpassed, then streams alongside USDC. As matching finalized transfers are found, rows appear in the table-watcher shell.
 
 Alternatively, one can could omit the slot when inserting a new mint to use the default fallback, or try a Token-2022 standard mint, such as `9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP`for the WSOL variant.
 
