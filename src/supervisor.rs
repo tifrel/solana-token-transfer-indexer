@@ -2,58 +2,53 @@
 
 use std::{collections::HashMap, time::Duration};
 
-use helius_laserstream::{LaserstreamClient, grpc::CommitmentLevel};
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::{Config, Result, database::Database, indexer::MintIndexerWorker, model::Mint};
+use crate::{
+    Config, Result, database::Database, indexer::MintIndexerWorker, model::Mint, rpc::RpcClient,
+};
 
 const REGISTRY_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// Run prepared workers and periodically discover registry additions, removals, and retry candidates.
-pub async fn run(
-    database: Database,
-    workers: Vec<MintIndexerWorker>,
-    cfg: Config,
-    client: LaserstreamClient,
-) -> crate::Result<()> {
+/// Keep one worker running for each registered mint.
+pub async fn run(database: Database, head_slot: u64, cfg: Config, rpc: RpcClient) -> Result<()> {
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
-    for worker in workers {
-        active.insert(
-            worker.address().to_owned(),
-            tasks.spawn(worker.run(cfg.yaml)),
-        );
-    }
+
+    reconcile_workers(database.read_mints()?, &cfg, head_slot, &rpc, &mut tasks, &mut active);
+
     let mut poll = tokio::time::interval(REGISTRY_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll.tick().await; // Consume first tick to not immediately re-conciliate
 
     loop {
         poll.tick().await;
-        let mints = match tokio::task::block_in_place(|| database.mints()) {
+        let mints = match tokio::task::block_in_place(|| database.read_mints()) {
             Ok(mints) => mints,
             Err(error) => {
                 eprintln!("Could not refresh the mint registry: {error}");
                 continue;
             }
         };
-        let current_slot = match client.get_slot(Some(CommitmentLevel::Finalized)).await {
-            Ok(response) => response.slot,
+        let head_slot = match rpc.get_slot().await {
+            Ok(slot) => slot,
             Err(error) => {
                 eprintln!("Could not read the finalized slot: {error}");
                 continue;
             }
         };
         tokio::task::block_in_place(|| {
-            reconcile(mints, &cfg, current_slot, &mut tasks, &mut active)
+            reconcile_workers(mints, &cfg, head_slot, &rpc, &mut tasks, &mut active)
         });
     }
 }
 
-/// Reap completed tasks, cancel removed mints, and initialize only workers that are missing.
-fn reconcile(
+/// Start missing mint workers, stop removed ones, and retry failed workers.
+fn reconcile_workers(
     mints: Vec<Mint>,
     cfg: &Config,
-    current_slot: u64,
+    head_slot: u64,
+    rpc: &RpcClient,
     tasks: &mut JoinSet<Result<()>>,
     active: &mut HashMap<String, AbortHandle>,
 ) {
@@ -81,9 +76,9 @@ fn reconcile(
             continue;
         }
         let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, current_slot) {
+        match MintIndexerWorker::init(cfg, mint, head_slot, rpc) {
             Ok(worker) => {
-                active.insert(address, tasks.spawn(worker.run(cfg.yaml)));
+                active.insert(address, tasks.spawn(worker.run()));
             }
             Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
         }

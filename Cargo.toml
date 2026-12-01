@@ -10,8 +10,11 @@ dotenvy = "0.15.7"
 futures-util = "0.3.34"
 helius-laserstream = "2.0.0"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
+rusqlite-derive = "1.2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_yaml_ng = "0.10.0"
+solana-transaction = "5.1.0"
+solana-transaction-status-client-types = { version = "4.4.1", features = ["agave-unstable-api"] }
+spl-token-2022-interface = "3.1.2"
 tokio = "1.54.1"

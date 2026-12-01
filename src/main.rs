@@ -17,18 +17,17 @@ use std::num::NonZeroU32;
 
 use confique::Config as _;
 use database::Database;
-use helius_laserstream::{LaserstreamClient, LaserstreamConfig, grpc::CommitmentLevel};
-use indexer::MintIndexerWorker;
+use rpc::RpcClient;
 
-/// Connection settings and optional diagnostic output, resolved before resource creation.
+/// Connection and indexing settings, resolved before resource creation.
 #[derive(confique::Config)]
 struct Config {
     #[config(env = "HELIUS_API_KEY")]
     #[config(validate(!api_key.trim().is_empty(), "must not be empty"))]
     api_key: String,
     #[config(env = "LASERSTREAM_ENDPOINT")]
-    #[config(validate(!endpoint.trim().is_empty(), "must not be empty"))]
-    endpoint: String,
+    #[config(validate(!laserstream_endpoint.trim().is_empty(), "must not be empty"))]
+    laserstream_endpoint: String,
     #[config(env = "HELIUS_RPC_ENDPOINT")]
     #[config(validate(!rpc_endpoint.trim().is_empty(), "must not be empty"))]
     rpc_endpoint: String,
@@ -42,8 +41,6 @@ struct Config {
     backfill_threshold: u64,
     #[config(env = "BACKFILL_INTERVAL_DEFAULT")]
     backfill_interval_default: u64,
-    #[config(env = "YAML", default = false)]
-    yaml: bool,
 }
 
 /// Load local settings without overriding values already supplied by the environment.
@@ -56,46 +53,21 @@ fn get_config() -> Result<Config> {
     Ok(Config::builder().env().load()?)
 }
 
-/// Initialize storage and the slot-query client before preparing mint workers.
-async fn init(cfg: &Config) -> Result<(Database, Vec<MintIndexerWorker>, LaserstreamClient)> {
-    let database = Database::open(&cfg.database_path)?;
+/// Initialize shared indexing resources.
+async fn init(cfg: &Config) -> Result<(Database, u64, RpcClient)> {
+    let database = Database::connect(&cfg.database_path)?;
     database.initialize()?;
-    let client = LaserstreamClient::connect(LaserstreamConfig::new(
-        cfg.endpoint.clone(),
-        cfg.api_key.clone(),
-    ))
-    .await?;
-    let current_slot = client
-        .get_slot(Some(CommitmentLevel::Finalized))
-        .await?
-        .slot;
-    let workers = init_workers(cfg, &database, current_slot)?;
-    Ok((database, workers, client))
+    let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps)?;
+    let head_slot = rpc.get_slot().await?;
+    Ok((database, head_slot, rpc))
 }
 
-/// Prepare each mint against the same finalized head, without another network lookup.
-fn init_workers(
-    cfg: &Config,
-    database: &Database,
-    current_slot: u64,
-) -> Result<Vec<MintIndexerWorker>> {
-    let mut workers = Vec::new();
-    for mint in database.mints()? {
-        let address = mint.address.clone();
-        match MintIndexerWorker::init(cfg, mint, current_slot) {
-            Ok(worker) => workers.push(worker),
-            Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
-        }
-    }
-    Ok(workers)
-}
-
-/// Keep configuration and resource acquisition ahead of the long-running processing phase.
+/// Run the transfer indexer for the registered mints.
 #[tokio::main]
 async fn main() -> Result<()> {
     let cfg = get_config()?;
-    let (database, workers, client) = init(&cfg).await?;
-    supervisor::run(database, workers, cfg, client).await
+    let (database, head_slot, rpc) = init(&cfg).await?;
+    supervisor::run(database, head_slot, cfg, rpc).await
 }
 
 #[cfg(test)]

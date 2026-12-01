@@ -11,14 +11,20 @@ use serde_json::{Value, json};
 
 use super::RpcClient;
 
+/// Supply the block envelope required by the SDK while keeping each test's transactions explicit.
+pub(crate) fn block(transactions: Vec<Value>) -> Value {
+    json!({
+        "previousBlockhash": "11111111111111111111111111111111",
+        "blockhash": "11111111111111111111111111111111",
+        "parentSlot": 0,
+        "blockTime": null,
+        "transactions": transactions
+    })
+}
+
 /// Serve exactly these JSON responses, returning captured request bodies on join.
 pub(crate) fn serve(responses: Vec<Value>) -> (String, JoinHandle<Vec<Value>>) {
-    serve_http(
-        responses
-            .into_iter()
-            .map(|body| (200, body.to_string()))
-            .collect(),
-    )
+    serve_http(responses.into_iter().map(|body| (200, body.to_string())).collect())
 }
 
 /// A finite native server keeps async tests independent of a mocking package.
@@ -59,12 +65,8 @@ fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     };
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut reader = BufReader::new(&mut stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -85,10 +87,7 @@ fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     let mut request = vec![0; content_length.expect("JSON request needs Content-Length")];
     reader.read_exact(&mut request).unwrap();
     let request: Value = serde_json::from_slice(&request).unwrap();
-    assert!(
-        request.is_object(),
-        "expected an individual JSON-RPC request"
-    );
+    assert!(request.is_object(), "expected an individual JSON-RPC request");
     (stream, request)
 }
 
@@ -162,22 +161,28 @@ async fn finalized_requests_and_results() {
         json!({ "jsonrpc": "2.0", "id": 1, "result": 123 }),
         json!({ "jsonrpc": "2.0", "id": 1, "result": [100, 102] }),
         json!({ "jsonrpc": "2.0", "id": 1, "result": {
+            "previousBlockhash": "11111111111111111111111111111111",
+            "blockhash": "11111111111111111111111111111111",
+            "parentSlot": 101,
             "blockTime": 1_700_000_000,
             "transactions": [{
                 "transaction": { "signatures": [], "message": {
-                    "accountKeys": [], "instructions": []
+                    "accountKeys": [], "instructions": [],
+                    "header": {"numRequiredSignatures": 0,
+                        "numReadonlySignedAccounts": 0, "numReadonlyUnsignedAccounts": 0},
+                    "recentBlockhash": "11111111111111111111111111111111"
                 } },
                 "meta": null,
                 "version": 1
             }]
         } }),
     ]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     assert_eq!(rpc.get_slot().await.unwrap(), 123);
     assert_eq!(rpc.get_blocks(100, 199).await.unwrap(), vec![100, 102]);
     let block = rpc.clone().get_block(102).await.unwrap();
 
-    assert_eq!(block.transactions.len(), 1);
+    assert_eq!(block.transactions.unwrap().len(), 1);
     assert_eq!(
         server.join().unwrap(),
         vec![
@@ -199,8 +204,8 @@ async fn finalized_requests_and_results() {
 #[tokio::test]
 async fn independent_clients_share_request_pacing() {
     let (endpoint, server) = serve(vec![json!({"result": 123}), json!({"result": 124})]);
-    let first = RpcClient::new(&endpoint, "test-secret", 2.try_into().unwrap(), false).unwrap();
-    let second = RpcClient::new(&endpoint, "test-secret", 2.try_into().unwrap(), false).unwrap();
+    let first = RpcClient::new(&endpoint, "test-secret", 2.try_into().unwrap()).unwrap();
+    let second = RpcClient::new(&endpoint, "test-secret", 2.try_into().unwrap()).unwrap();
     let started = Instant::now();
     tokio::time::timeout(Duration::from_secs(20), async {
         assert_eq!(first.get_slot().await.unwrap(), 123);
@@ -215,106 +220,22 @@ async fn independent_clients_share_request_pacing() {
     assert_eq!(server.join().unwrap().len(), 2);
 }
 
-#[test]
-fn yaml_prints_raw_http_responses_before_decoding() {
-    let responses = vec![
-        json!({"jsonrpc": "2.0", "id": 1, "providerExtension": {"unmodeled": true},
-            "result": {"blockhash": "original-blockhash", "transactions": [{
-                "version": 0,
-                "transaction": {"signatures": ["original-signature"], "message": {
-                    "accountKeys": [], "instructions": [], "recentBlockhash": "original-hash"
-                }},
-                "meta": {
-                    "err": null, "logMessages": ["unmodeled original log"],
-                    "preTokenBalances": [{"accountIndex": 1, "mint": "original-mint",
-                        "uiTokenAmount": {"amount": "18446744073709551615", "decimals": 9,
-                            "uiAmountString": "18446744073.709551615"}}],
-                    "postTokenBalances": [{"accountIndex": 1, "mint": "original-mint",
-                        "uiTokenAmount": {"amount": "18446744073709428159", "decimals": 9,
-                            "uiAmountString": "18446744073.709428159"}}]
-                }
-            }]}
-        }),
-        json!({"jsonrpc": "2.0", "id": 1,
-            "result": {"transactions": "invalid DTO", "unmodeled": "print before decoding"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {
-            "code": -32004, "message": "Block not available",
-            "data": {"unmodeled": "original error data"}
-        }}),
-    ];
-    if let Ok(yaml) = std::env::var("HELIUS_TEST_RAW_RPC_YAML") {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let (endpoint, server) = serve(responses);
-                let rpc = RpcClient::new(
-                    &endpoint,
-                    "test-secret",
-                    10.try_into().unwrap(),
-                    yaml == "true",
-                )
-                .unwrap();
-                for succeeds in [true, false, false] {
-                    println!("RAW_RPC_BEGIN");
-                    let result = rpc.get_block(123).await;
-                    println!("RAW_RPC_END");
-                    assert_eq!(result.is_ok(), succeeds);
-                }
-                assert_eq!(server.join().unwrap().len(), 3);
-            });
-        return;
-    }
-
-    // A child test with capture disabled exercises real stdout without global redirection.
-    for yaml in ["true", "false"] {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "rpc::tests::yaml_prints_raw_http_responses_before_decoding",
-                "--nocapture",
-            ])
-            .env("HELIUS_TEST_RAW_RPC_YAML", yaml)
-            .output()
-            .unwrap();
-        assert!(child.status.success(), "{child:?}");
-        let stdout = String::from_utf8(child.stdout).unwrap();
-        let outputs: Vec<_> = stdout
-            .split("RAW_RPC_BEGIN\n")
-            .skip(1)
-            .map(|part| part.split_once("RAW_RPC_END").unwrap().0.trim())
-            .collect();
-        assert_eq!(outputs.len(), responses.len(), "{stdout}");
-        for (output, original) in outputs.into_iter().zip(&responses) {
-            if yaml == "true" {
-                let printed: Value = serde_yaml_ng::from_str(output).unwrap();
-                assert_eq!(&printed, original);
-            } else {
-                assert!(output.is_empty(), "YAML=false printed {output}");
-            }
-        }
-    }
-}
-
 #[tokio::test]
 async fn empty_results_and_nullable_block_time_are_valid() {
-    let (endpoint, server) = serve(vec![
-        json!({ "result": [] }),
-        json!({ "result": { "blockTime": null, "transactions": [] } }),
-    ]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let (endpoint, server) =
+        serve(vec![json!({ "result": [] }), json!({ "result": block(vec![]) })]);
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     assert!(rpc.get_blocks(100, 199).await.unwrap().is_empty());
     let block = rpc.get_block(102).await.unwrap();
 
-    assert!(block.transactions.is_empty());
+    assert!(block.transactions.unwrap().is_empty());
     assert_eq!(server.join().unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn null_block_is_an_error_with_slot_context() {
     let (endpoint, server) = serve(vec![json!({ "result": null })]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     let error = rpc.get_block(102).await.err().unwrap().to_string();
     assert!(error.contains("getBlock slot 102"));
     assert!(error.contains("null"));
@@ -328,7 +249,7 @@ async fn malformed_or_missing_results_are_errors() {
         json!({ "result": null }),
         json!({ "jsonrpc": "2.0", "id": 1 }),
     ]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     for _ in 0..3 {
         let error = rpc.get_slot().await.unwrap_err().to_string();
         assert!(error.contains("getSlot"));
@@ -343,7 +264,7 @@ async fn rpc_errors_keep_method_and_slot_but_not_error_data() {
         "code": -32004, "message": "Block not available",
         "data": "https://example.invalid/?api-key=test-secret"
     } })]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     let error = rpc.get_block(102).await.err().unwrap().to_string();
     assert!(error.contains("getBlock slot 102"));
     assert!(error.contains("-32004"));
@@ -355,11 +276,9 @@ async fn rpc_errors_keep_method_and_slot_but_not_error_data() {
 
 #[tokio::test]
 async fn http_and_json_errors_never_include_authenticated_urls() {
-    let (endpoint, server) = serve_http(vec![
-        (503, "unavailable".into()),
-        (200, "invalid json".into()),
-    ]);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let (endpoint, server) =
+        serve_http(vec![(503, "unavailable".into()), (200, "invalid json".into())]);
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     for expected in ["503", "decoding"] {
         let error = rpc.get_block(102).await.err().unwrap().to_string();
         assert!(error.contains("getBlock slot 102"));
@@ -376,7 +295,7 @@ async fn send_errors_never_include_authenticated_urls() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
-    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
+    let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap()).unwrap();
     let error = rpc.get_slot().await.unwrap_err().to_string();
     assert!(error.contains("getSlot"));
     assert!(!error.contains("test-secret"));
@@ -390,16 +309,12 @@ fn configured_key_replaces_all_endpoint_keys_and_preserves_other_parameters() {
         "https://example.invalid/rpc?api-key=old&network=explicit&api-key=older",
         "new +/&?key",
         10.try_into().unwrap(),
-        false,
     )
     .unwrap();
     let query: Vec<_> = rpc.endpoint.query_pairs().collect();
     assert_eq!(
         query,
-        vec![
-            ("network".into(), "explicit".into()),
-            ("api-key".into(), "new +/&?key".into())
-        ]
+        vec![("network".into(), "explicit".into()), ("api-key".into(), "new +/&?key".into())]
     );
     assert_eq!(rpc.endpoint.path(), "/rpc");
 }
@@ -407,6 +322,6 @@ fn configured_key_replaces_all_endpoint_keys_and_preserves_other_parameters() {
 #[test]
 fn endpoint_must_be_an_explicit_http_url() {
     for endpoint in ["", "mainnet", "ftp://example.invalid"] {
-        assert!(RpcClient::new(endpoint, "test-secret", 10.try_into().unwrap(), false).is_err());
+        assert!(RpcClient::new(endpoint, "test-secret", 10.try_into().unwrap()).is_err());
     }
 }

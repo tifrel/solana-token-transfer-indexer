@@ -1,4 +1,12 @@
 - Do not edit or create README.md unless told so.
+- Comments describe what a function does, not the editing history that got us there.
+- Function names should be descriptive, and canonical.
+- Prefer predictability and consistency. Similar functions should use similar names, parameters, and parameter positions. String formatting should use consistent syntax.
+- Error descriptions should be informative, but terse and concise.
+- Use types and conversions that are already provided by libraries before reaching for custom implementations.
+- Before implementing something new, see if something similar exists. Prefer converging formats overly largely duplicated processing paths.
+- Avoid excessive validation of trusted input.
+- Avoid carrying data through structs that ends up being unused.
 
 ## Engineering principles
 

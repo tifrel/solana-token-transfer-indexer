@@ -1,6 +1,6 @@
 //! Checks configuration and startup without reading local credentials or polling live streams.
 
-use super::{Config, ConfigLayer, init_workers, test_support::DatabaseFile};
+use super::{Config, ConfigLayer, init, test_support::DatabaseFile};
 use confique::{Config as _, Layer as _};
 
 /// Workers need a shared file, so absent, blank, and private in-memory databases are rejected.
@@ -9,17 +9,14 @@ fn database_path_is_required_and_must_be_a_nonblank_file_path() {
     for path in [None, Some(""), Some(" \t\n "), Some(":memory:")] {
         let layer = ConfigLayer {
             api_key: Some("dummy-key".into()),
-            endpoint: Some("https://example.invalid".into()),
+            laserstream_endpoint: Some("https://example.invalid".into()),
             rpc_endpoint: Some("https://example.invalid".into()),
             max_rps: None,
             database_path: path.map(str::to_owned),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         };
-        let result = layer
-            .validate()
-            .and_then(|()| Config::builder().layer(layer).load());
+        let result = layer.validate().and_then(|()| Config::builder().layer(layer).load());
         assert!(result.is_err());
     }
 }
@@ -30,19 +27,17 @@ fn application_config_does_not_require_an_environment_mint() {
     let config = Config::builder()
         .layer(ConfigLayer {
             api_key: Some("dummy-key".into()),
-            endpoint: Some("https://example.invalid".into()),
+            laserstream_endpoint: Some("https://example.invalid".into()),
             rpc_endpoint: Some("https://example.invalid".into()),
             max_rps: None,
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         })
         .load()
         .unwrap();
     assert_eq!(config.database_path, "transfers.sqlite");
     assert_eq!(config.max_rps.get(), 10);
-    assert!(!config.yaml);
 }
 
 #[test]
@@ -50,13 +45,12 @@ fn helius_max_rps_can_be_explicitly_configured() {
     let config = Config::builder()
         .layer(ConfigLayer {
             api_key: Some("dummy-key".into()),
-            endpoint: Some("https://example.invalid".into()),
+            laserstream_endpoint: Some("https://example.invalid".into()),
             rpc_endpoint: Some("https://example.invalid".into()),
             max_rps: Some(2.try_into().unwrap()),
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         })
         .load()
         .unwrap();
@@ -81,37 +75,24 @@ fn helius_max_rps_deserialization_rejects_zero_and_invalid_values() {
     assert_eq!(layer.max_rps.unwrap().get(), 2);
 }
 
-/// Startup must prepare every registered subscription without polling its lazy SDK stream.
-#[test]
-fn initialization_prepares_one_stream_per_registered_mint() {
+/// Startup creates transfer storage and reads the finalized chain head.
+#[tokio::test]
+async fn initialization_creates_storage_and_reads_finalized_head() {
     let file = DatabaseFile::new();
+    let (endpoint, server) = crate::rpc::tests::serve(vec![serde_json::json!({"result": 123})]);
     let cfg = Config {
         api_key: "dummy-key".into(),
-        endpoint: "https://example.invalid".into(),
-        rpc_endpoint: "https://example.invalid".into(),
+        laserstream_endpoint: "https://example.invalid".into(),
+        rpc_endpoint: endpoint,
         max_rps: 10.try_into().unwrap(),
         database_path: file.path().to_owned(),
         backfill_threshold: 123,
         backfill_interval_default: 123,
-        yaml: false,
     };
-    {
-        let database = crate::database::Database::open(file.path()).unwrap();
-        database.initialize().unwrap();
-        let workers = init_workers(&cfg, &database, 123).unwrap();
-        let mints = database.mints().unwrap();
-
-        assert_eq!(
-            workers
-                .iter()
-                .map(|indexer| indexer.address())
-                .collect::<Vec<_>>(),
-            mints
-                .iter()
-                .map(|mint| mint.address.as_str())
-                .collect::<Vec<_>>()
-        );
-    }
+    let (database, head_slot, _rpc) = init(&cfg).await.unwrap();
+    database.read_mints().unwrap();
+    assert_eq!(head_slot, 123);
+    assert_eq!(server.join().unwrap()[0]["method"], "getSlot");
 }
 
 /// Both slot settings must be supplied; zero is allowed for an exact-head streaming window or start.
@@ -121,13 +102,12 @@ fn backfill_slot_settings_are_required_without_implicit_defaults() {
         let result = Config::builder()
             .layer(ConfigLayer {
                 api_key: Some("dummy-key".into()),
-                endpoint: Some("https://example.invalid".into()),
+                laserstream_endpoint: Some("https://example.invalid".into()),
                 rpc_endpoint: Some("https://example.invalid".into()),
                 max_rps: None,
                 database_path: Some("transfers.sqlite".into()),
                 backfill_threshold: threshold,
                 backfill_interval_default: interval,
-                yaml: None,
             })
             .load();
         assert!(result.is_err());
@@ -135,35 +115,15 @@ fn backfill_slot_settings_are_required_without_implicit_defaults() {
     let cfg = Config::builder()
         .layer(ConfigLayer {
             api_key: Some("dummy-key".into()),
-            endpoint: Some("https://example.invalid".into()),
+            laserstream_endpoint: Some("https://example.invalid".into()),
             rpc_endpoint: Some("https://example.invalid".into()),
             max_rps: None,
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(0),
             backfill_interval_default: Some(0),
-            yaml: None,
         })
         .load()
         .unwrap();
     assert_eq!(cfg.backfill_threshold, 0);
     assert_eq!(cfg.backfill_interval_default, 0);
-}
-
-/// Raw input dumps are an explicit opt-in rather than the default logging format.
-#[test]
-fn yaml_output_can_be_explicitly_enabled() {
-    let config = Config::builder()
-        .layer(ConfigLayer {
-            api_key: Some("dummy-key".into()),
-            endpoint: Some("https://example.invalid".into()),
-            rpc_endpoint: Some("https://example.invalid".into()),
-            database_path: Some("transfers.sqlite".into()),
-            backfill_threshold: Some(123),
-            backfill_interval_default: Some(123),
-            max_rps: None,
-            yaml: Some(true),
-        })
-        .load()
-        .unwrap();
-    assert!(config.yaml);
 }
