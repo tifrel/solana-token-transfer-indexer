@@ -29,9 +29,9 @@ CREATE TABLE IF NOT EXISTS transfers (
 ) STRICT, WITHOUT ROWID;
 
 
--- Devnet mints; conflicts preserve metadata and indexing progress.
-INSERT INTO mints (address, name, decimals, standard, last_indexed_slot) VALUES
-    ('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'USDC', 6, 'spl', 528254397)
-    -- ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', 527968948),
-    -- ('9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP', 'WSOL', 9, 'token-2022', 527968948)
-ON CONFLICT(address) DO NOTHING;
+-- -- Optional: Seed with mints
+-- INSERT INTO mints (address, name, decimals, standard, last_indexed_slot) VALUES
+--     ('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'USDC', 6, 'spl', 528254397)
+--     ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', 527968948),
+--     ('9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP', 'WSOL', 9, 'token-2022', 527968948)
+-- ON CONFLICT(address) DO NOTHING;
