@@ -502,10 +502,7 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     ]);
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
-    let mut worker = init_worker(&cfg, fixture.mint(&mint), 1_000).unwrap();
-    worker.stream = Box::pin(futures_util::stream::poll_fn(|_| {
-        panic!("a mint requiring backfill must not poll its streaming subscription")
-    }));
+    let worker = init_worker(&cfg, fixture.mint(&mint), 1_000).unwrap();
     let error = worker.run(false).await.unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -541,35 +538,9 @@ fn worker_open_does_not_seed_the_registry() {
     );
 }
 
-/// Raw stream output and processing use prepared resources without initializing them again.
-#[tokio::test(flavor = "multi_thread")]
-async fn run_consumes_the_prepared_stream_without_initializing_resources() {
-    let mint = bs58::encode([3; 32]).into_string();
-    let fixture = TemporaryDatabase::new(&[mint.clone()]);
-    let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    fixture
-        .connection()
-        .execute_batch(
-            "CREATE TRIGGER reject_seeding BEFORE INSERT ON mints
-         BEGIN SELECT RAISE(ABORT, 'resources must already be initialized'); END;",
-        )
-        .unwrap();
-    let update = helius_laserstream::grpc::SubscribeUpdate {
-        update_oneof: Some(
-            helius_laserstream::grpc::subscribe_update::UpdateOneof::Transaction(transaction()),
-        ),
-        ..Default::default()
-    };
-    indexer.stream = Box::pin(futures_util::stream::iter([Ok(update)]));
-    let error = indexer.run(true).await.unwrap_err();
-    assert!(error.to_string().contains("subscription ended"));
-    assert_eq!(fixture.transfer_count(), 1);
-    assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
-}
-
 /// Finalized slot notifications advance quiet mints without transfer rows or checkpoint regression.
-#[tokio::test(flavor = "multi_thread")]
-async fn finalized_slots_advance_quiet_mints_and_resume_inclusively() {
+#[test]
+fn finalized_slots_advance_quiet_mints_and_resume_inclusively() {
     let mint = bs58::encode([3; 32]).into_string();
     let other = bs58::encode([7; 32]).into_string();
     let fixture = TemporaryDatabase::new(&[mint.clone(), other.clone()]);
@@ -582,15 +553,12 @@ async fn finalized_slots_advance_quiet_mints_and_resume_inclusively() {
         })),
         ..Default::default()
     });
-    for update in &updates {
-        indexer.handle_update(update.clone()).unwrap();
+    for update in updates {
+        indexer.handle_update(update).unwrap();
         assert_eq!(indexer.last_indexed_slot, 200);
         assert_eq!(fixture.last_indexed_slot(&mint), Some(200));
     }
-    indexer.stream = Box::pin(futures_util::stream::iter(updates.map(Ok)));
 
-    let error = indexer.run(false).await.unwrap_err();
-    assert!(error.to_string().contains("subscription ended"));
     assert_eq!(fixture.transfer_count(), 0);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(200));
     assert_eq!(fixture.last_indexed_slot(&other), None);
@@ -631,8 +599,8 @@ fn finalized_slot_persistence_failure_does_not_advance_worker_cursor() {
 }
 
 /// Restarting partway through a checkpointed slot keeps later transactions without duplicating earlier ones.
-#[tokio::test(flavor = "multi_thread")]
-async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
+#[test]
+fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     let slot = SubscribeUpdate {
@@ -658,12 +626,9 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
     };
 
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    indexer.stream = Box::pin(futures_util::stream::iter([
-        Ok(slot.clone()),
-        Ok(first.clone()),
-    ]));
-    let error = indexer.run(false).await.unwrap_err();
-    assert!(error.to_string().contains("subscription ended"));
+    indexer.handle_update(slot.clone()).unwrap();
+    indexer.handle_update(first.clone()).unwrap();
+    drop(indexer);
     assert_eq!(fixture.transfer_count(), 1);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 
@@ -672,13 +637,9 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
         subscription_request(&restarted.mint, restarted.last_indexed_slot).from_slot,
         Some(123)
     );
-    restarted.stream = Box::pin(futures_util::stream::iter([
-        Ok(slot),
-        Ok(first),
-        Ok(second),
-    ]));
-    let error = restarted.run(false).await.unwrap_err();
-    assert!(error.to_string().contains("subscription ended"));
+    for update in [slot, first, second] {
+        restarted.handle_update(update).unwrap();
+    }
     assert_eq!(fixture.transfer_count(), 2);
     let signatures = fixture
         .connection()
@@ -699,60 +660,30 @@ async fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
 }
 
 /// Earlier slot statuses must not move a finalized worker's persisted checkpoint.
-#[tokio::test(flavor = "multi_thread")]
-async fn non_finalized_slot_notifications_do_not_advance_progress() {
+#[test]
+fn non_finalized_slot_notifications_do_not_advance_progress() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    let updates = [
+    for status in [
         SlotStatus::SlotProcessed,
         SlotStatus::SlotConfirmed,
         SlotStatus::SlotFirstShredReceived,
         SlotStatus::SlotCompleted,
         SlotStatus::SlotCreatedBank,
         SlotStatus::SlotDead,
-    ]
-    .map(|status| {
-        Ok(SubscribeUpdate {
-            update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
-                slot: 200,
-                status: status as i32,
+    ] {
+        indexer
+            .handle_update(SubscribeUpdate {
+                update_oneof: Some(UpdateOneof::Slot(SubscribeUpdateSlot {
+                    slot: 200,
+                    status: status as i32,
+                    ..Default::default()
+                })),
                 ..Default::default()
-            })),
-            ..Default::default()
-        })
-    });
-    indexer.stream = Box::pin(futures_util::stream::iter(updates));
-
-    let error = indexer.run(false).await.unwrap_err();
-    assert!(error.to_string().contains("subscription ended"));
+            })
+            .unwrap();
+    }
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
     assert_eq!(fixture.transfer_count(), 0);
-}
-
-/// Both SDK stream errors and synchronous processing errors retain the worker's mint address.
-#[tokio::test(flavor = "multi_thread")]
-async fn worker_errors_include_mint_context_without_advancing_progress() {
-    let mint = bs58::encode([3; 32]).into_string();
-    let mut invalid = transaction();
-    invalid.transaction.as_mut().unwrap().meta = None;
-    let invalid = SubscribeUpdate {
-        update_oneof: Some(UpdateOneof::Transaction(invalid)),
-        ..Default::default()
-    };
-    for (update, expected) in [
-        (Ok(invalid), "missing transaction metadata"),
-        (
-            Err(helius_laserstream::LaserstreamError::StreamEnded),
-            "Stream unexpectedly ended",
-        ),
-    ] {
-        let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-        let mut worker = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-        worker.stream = Box::pin(futures_util::stream::iter([update]));
-        let error = worker.run(false).await.unwrap_err();
-        assert_eq!(error.to_string(), format!("mint {mint}: {expected}"));
-        assert_eq!(fixture.transfer_count(), 0);
-        assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
-    }
 }

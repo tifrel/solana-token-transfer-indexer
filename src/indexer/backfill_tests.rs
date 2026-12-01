@@ -482,8 +482,14 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
 
     cfg.database_path = streamed.path().to_owned();
     let mut stream_worker = MintIndexerWorker::init(&cfg, streamed.mint(&mint), end, &rpc)?;
+    let mut stream = helius_laserstream::subscribe(
+        stream_worker.stream_config.clone(),
+        subscription_request(&stream_worker.mint, stream_worker.last_indexed_slot),
+    )
+    .0
+    .boxed();
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        while let Some(update) = stream_worker.stream.next().await {
+        while let Some(update) = stream.next().await {
             let update = update?;
             match &update.update_oneof {
                 Some(UpdateOneof::Slot(slot))

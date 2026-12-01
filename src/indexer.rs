@@ -2,10 +2,10 @@
 
 use futures_util::{
     StreamExt,
-    stream::{self, BoxStream},
+    stream::{self},
 };
 use helius_laserstream::{
-    LaserstreamConfig, LaserstreamError,
+    LaserstreamConfig,
     grpc::{
         CommitmentLevel, SlotStatus, SubscribeRequest, SubscribeRequestFilterSlots,
         SubscribeRequestFilterTransactions, SubscribeUpdate, SubscribeUpdateTransaction,
@@ -27,7 +27,6 @@ const BACKFILL_PAGE_SLOTS: u64 = 360;
 pub struct MintIndexerWorker {
     database: Database,
     mint: Mint,
-    stream: BoxStream<'static, std::result::Result<SubscribeUpdate, LaserstreamError>>,
     /// Latest sampled finalized chain head, separate from this worker's progress.
     head_slot: u64,
     /// Inclusive replay boundary, advanced only after its database checkpoint succeeds.
@@ -52,26 +51,15 @@ impl MintIndexerWorker {
         )?;
 
         let config = LaserstreamConfig::new(cfg.laserstream_endpoint.clone(), cfg.api_key.clone());
-        // The stream connects only when polled, after any historical backfill.
-        let (stream, _handle) = subscribe(
-            config.clone(),
-            subscription_request(&mint, last_indexed_slot),
-        );
         Ok(Self {
             database,
             mint,
-            stream: stream.boxed(),
             head_slot,
             last_indexed_slot,
             backfill_threshold: cfg.backfill_threshold,
             rpc: rpc.clone(),
             stream_config: config,
         })
-    }
-
-    /// Return the indexed mint's address.
-    pub fn address(&self) -> &str {
-        &self.mint.address
     }
 
     /// Decode and save a transaction's transfers, returning their count.
@@ -182,11 +170,6 @@ impl MintIndexerWorker {
             }
             self.head_slot = self.rpc.get_slot().await?;
         }
-        let (stream, _handle) = subscribe(
-            self.stream_config.clone(),
-            subscription_request(&self.mint, self.last_indexed_slot),
-        );
-        self.stream = stream.boxed();
         Ok(())
     }
 
@@ -199,7 +182,13 @@ impl MintIndexerWorker {
             "{}: streaming from slot {}",
             self.mint.name, self.last_indexed_slot
         );
-        while let Some(update) = self.stream.next().await {
+        let mut stream = subscribe(
+            self.stream_config.clone(),
+            subscription_request(&self.mint, self.last_indexed_slot),
+        )
+        .0
+        .boxed();
+        while let Some(update) = stream.next().await {
             tokio::task::block_in_place(|| {
                 let update = update?;
                 if yaml {

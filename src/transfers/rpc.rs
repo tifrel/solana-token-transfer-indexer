@@ -19,7 +19,8 @@ use crate::Result;
 
 const VOTE_PROGRAM: &str = "Vote111111111111111111111111111111111111111";
 
-/// Convert a matching historical transaction into the live decoder's transaction format.
+/// Normalize a matching historical transaction for the shared transfer decoder.
+/// Only fields required by the decoder are populated.
 /// `transaction_index` is the entry's index in the unfiltered block, not the match count.
 pub fn transaction_update(
     slot: u64,
@@ -58,21 +59,23 @@ pub fn transaction_update(
     // Lookup accountKey is the table itself, never a resolved transaction key.
     // Counts ensure missing/partial ALT resolution cannot silently omit a mint match.
     let lookups = message.address_table_lookups.as_deref().unwrap_or_default();
-    if !lookups.is_empty() {
-        let writable: usize = lookups
-            .iter()
-            .map(|lookup| lookup.writable_indexes.len())
-            .sum();
-        let readonly: usize = lookups
-            .iter()
-            .map(|lookup| lookup.readonly_indexes.len())
-            .sum();
-        if loaded.writable.len() != writable || loaded.readonly.len() != readonly {
-            return Err("missing or incomplete loadedAddresses for address table lookups".into());
-        }
+    let writable: usize = lookups
+        .iter()
+        .map(|lookup| lookup.writable_indexes.len())
+        .sum();
+    let readonly: usize = lookups
+        .iter()
+        .map(|lookup| lookup.readonly_indexes.len())
+        .sum();
+    if loaded.writable.len() != writable || loaded.readonly.len() != readonly {
+        return Err("missing or incomplete loadedAddresses for address table lookups".into());
     }
-    let pre = meta.pre_token_balances.unwrap_or_else(Vec::new);
-    let post = meta.post_token_balances.unwrap_or_else(Vec::new);
+    let pre = meta
+        .pre_token_balances
+        .ok_or("missing pre-token balances")?;
+    let post = meta
+        .post_token_balances
+        .ok_or("missing post-token balances")?;
     let matches = message
         .account_keys
         .iter()
@@ -87,7 +90,7 @@ pub fn transaction_update(
         return Ok(None);
     }
 
-    let signatures = decode_keys(transaction.signatures)?;
+    let signatures = decode_base58_vec(transaction.signatures)?;
     let signature = signatures
         .first()
         .ok_or("missing transaction signature")?
@@ -142,7 +145,7 @@ pub fn transaction_update(
             transaction: Some(Transaction {
                 signatures,
                 message: Some(Message {
-                    account_keys: decode_keys(message.account_keys)?,
+                    account_keys: decode_base58_vec(message.account_keys)?,
                     instructions,
                     ..Default::default()
                 }),
@@ -153,8 +156,8 @@ pub fn transaction_update(
                 pre_token_balances: pre.into_iter().map(token_balance).collect(),
                 post_token_balances: post.into_iter().map(token_balance).collect(),
                 // The decoder resolves indexes in static + writable + readonly order.
-                loaded_writable_addresses: decode_keys(loaded.writable)?,
-                loaded_readonly_addresses: decode_keys(loaded.readonly)?,
+                loaded_writable_addresses: decode_base58_vec(loaded.writable)?,
+                loaded_readonly_addresses: decode_base58_vec(loaded.readonly)?,
                 ..Default::default()
             }),
             ..Default::default()
@@ -164,7 +167,7 @@ pub fn transaction_update(
 }
 
 /// Decode base58 account addresses or signatures into bytes.
-fn decode_keys(keys: Vec<String>) -> Result<Vec<Vec<u8>>> {
+fn decode_base58_vec(keys: Vec<String>) -> Result<Vec<Vec<u8>>> {
     keys.into_iter()
         .map(|key| Ok(bs58::decode(key).into_vec()?))
         .collect()

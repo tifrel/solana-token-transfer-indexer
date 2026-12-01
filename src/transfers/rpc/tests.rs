@@ -234,25 +234,39 @@ fn matching_ignores_owner_and_amount_and_is_exact() {
     );
 }
 
-/// SDK Skip and None both mean absent metadata, not an absent static-key match.
+/// Token-balance snapshots must be present even when the mint appears in static keys.
 #[test]
-fn missing_or_null_optional_metadata_preserves_static_key_matching() {
-    for missing in [false, true] {
-        let mut value = fixture(SPL_TOKEN, 12);
-        for field in ["preTokenBalances", "postTokenBalances", "loadedAddresses"] {
+fn missing_or_null_token_balances_are_rejected() {
+    for field in ["preTokenBalances", "postTokenBalances"] {
+        for missing in [false, true] {
+            let mut value = fixture(SPL_TOKEN, 12);
             if missing {
                 value["meta"].as_object_mut().unwrap().remove(field);
             } else {
                 value["meta"][field] = Value::Null;
             }
+            assert!(normalize(value, &address(12)).is_err());
+        }
+    }
+}
+
+/// Static-key matching does not require loaded addresses when no lookup tables are used.
+#[test]
+fn missing_or_null_loaded_addresses_preserve_static_key_matching() {
+    for missing in [false, true] {
+        let mut value = fixture(SPL_TOKEN, 12);
+        if missing {
+            value["meta"]
+                .as_object_mut()
+                .unwrap()
+                .remove("loadedAddresses");
+        } else {
+            value["meta"]["loadedAddresses"] = Value::Null;
         }
         let update = normalize(value, &address(12)).unwrap().unwrap();
-        let mut expected = expected_transfer(12);
-        expected.source_owner = None;
-        expected.destination_owner = None;
         assert_eq!(
             extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
-            vec![expected]
+            vec![expected_transfer(12)]
         );
     }
 }
@@ -263,7 +277,7 @@ fn keys_only_match_in_static_writable_or_readonly_but_not_lookup_table_key() {
         let mut value = fixture(SPL_TOKEN, 3);
         value["transaction"]["message"]["instructions"] = json!([]);
         value["meta"]["preTokenBalances"] = json!([]);
-        value["meta"]["postTokenBalances"] = Value::Null;
+        value["meta"]["postTokenBalances"] = json!([]);
         if location == "static" {
             value["transaction"]["message"]["accountKeys"]
                 .as_array_mut()
