@@ -37,11 +37,7 @@ impl RpcClient {
             .filter(|(name, _)| name != "api-key")
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
-        endpoint
-            .query_pairs_mut()
-            .clear()
-            .extend_pairs(query)
-            .append_pair("api-key", api_key);
+        endpoint.query_pairs_mut().clear().extend_pairs(query).append_pair("api-key", api_key);
         let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
         Ok(Self {
             client,
@@ -53,17 +49,12 @@ impl RpcClient {
 
     /// Fetch the latest finalized slot.
     pub async fn get_slot(&self) -> Result<u64> {
-        self.request("getSlot", json!([{ "commitment": "finalized" }]))
-            .await
+        self.request("getSlot", json!([{ "commitment": "finalized" }])).await
     }
 
     /// List produced finalized slots in the requested range.
     pub async fn get_blocks(&self, start: u64, end: u64) -> Result<Vec<u64>> {
-        self.request(
-            "getBlocks",
-            json!([start, end, { "commitment": "finalized" }]),
-        )
-        .await
+        self.request("getBlocks", json!([start, end, { "commitment": "finalized" }])).await
     }
 
     /// Fetch a finalized block and its complete transaction list.

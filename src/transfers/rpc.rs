@@ -28,11 +28,7 @@ pub fn transaction_update(
     transaction: EncodedTransactionWithStatusMeta,
     mint_address: &str,
 ) -> Result<Option<SubscribeUpdateTransaction>> {
-    let EncodedTransactionWithStatusMeta {
-        transaction,
-        meta,
-        version,
-    } = transaction;
+    let EncodedTransactionWithStatusMeta { transaction, meta, version } = transaction;
     let meta = meta.ok_or("missing transaction metadata")?;
     if meta.err.is_some() {
         return Ok(None);
@@ -59,43 +55,26 @@ pub fn transaction_update(
     // Lookup accountKey is the table itself, never a resolved transaction key.
     // Counts ensure missing/partial ALT resolution cannot silently omit a mint match.
     let lookups = message.address_table_lookups.as_deref().unwrap_or_default();
-    let writable: usize = lookups
-        .iter()
-        .map(|lookup| lookup.writable_indexes.len())
-        .sum();
-    let readonly: usize = lookups
-        .iter()
-        .map(|lookup| lookup.readonly_indexes.len())
-        .sum();
+    let writable: usize = lookups.iter().map(|lookup| lookup.writable_indexes.len()).sum();
+    let readonly: usize = lookups.iter().map(|lookup| lookup.readonly_indexes.len()).sum();
     if loaded.writable.len() != writable || loaded.readonly.len() != readonly {
         return Err("missing or incomplete loadedAddresses for address table lookups".into());
     }
-    let pre = meta
-        .pre_token_balances
-        .ok_or("missing pre-token balances")?;
-    let post = meta
-        .post_token_balances
-        .ok_or("missing post-token balances")?;
+    let pre = meta.pre_token_balances.ok_or("missing pre-token balances")?;
+    let post = meta.post_token_balances.ok_or("missing post-token balances")?;
     let matches = message
         .account_keys
         .iter()
         .chain(&loaded.writable)
         .chain(&loaded.readonly)
         .any(|key| key == mint_address)
-        || pre
-            .iter()
-            .chain(&post)
-            .any(|balance| balance.mint == mint_address);
+        || pre.iter().chain(&post).any(|balance| balance.mint == mint_address);
     if !matches {
         return Ok(None);
     }
 
     let signature = bs58::decode(
-        transaction
-            .signatures
-            .into_iter()
-            .next()
-            .ok_or("missing transaction signature")?,
+        transaction.signatures.into_iter().next().ok_or("missing transaction signature")?,
     )
     .into_vec()?;
     // JSON null/missing means recording was unavailable; [] means recorded with no CPIs.
@@ -171,9 +150,7 @@ pub fn transaction_update(
 
 /// Decode base58 account addresses into bytes.
 fn decode_base58_vec(keys: Vec<String>) -> Result<Vec<Vec<u8>>> {
-    keys.into_iter()
-        .map(|key| Ok(bs58::decode(key).into_vec()?))
-        .collect()
+    keys.into_iter().map(|key| Ok(bs58::decode(key).into_vec()?)).collect()
 }
 
 /// Convert RPC token-account metadata into the shared decoder's balance format.

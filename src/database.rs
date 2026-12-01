@@ -58,9 +58,7 @@ impl Database {
         if transfers.is_empty() {
             return Ok(());
         }
-        let write = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let write = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut insert = write.prepare_cached(
                 "INSERT INTO transfers (

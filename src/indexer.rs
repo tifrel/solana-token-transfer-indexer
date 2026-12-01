@@ -81,10 +81,7 @@ impl MintIndexerWorker {
             }
             Some(UpdateOneof::Transaction(transaction)) => {
                 let count = self.process_transaction(&transaction)?;
-                eprintln!(
-                    "{} @ {}: {count} transfers",
-                    self.mint.name, transaction.slot
-                );
+                eprintln!("{} @ {}: {count} transfers", self.mint.name, transaction.slot);
             }
             _ => {}
         }
@@ -107,7 +104,7 @@ impl MintIndexerWorker {
             || slots.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err(
-                format!("getBlocks returned an invalid slot list for {start}..={end}").into(),
+                format!("getBlocks returned an invalid slot list for {start}..={end}").into()
             );
         }
         let block_count = slots.len();
@@ -123,9 +120,7 @@ impl MintIndexerWorker {
         while let Some((slot, block)) = blocks.next().await {
             let block = block?;
             tokio::task::block_in_place(|| -> crate::Result<()> {
-                let transactions = block
-                    .transactions
-                    .ok_or("getBlock is missing transactions")?;
+                let transactions = block.transactions.ok_or("getBlock is missing transactions")?;
                 for (index, transaction) in transactions.into_iter().enumerate() {
                     // The RPC adapter mirrors match_mints, then uses the shared transfer decoder.
                     if let Some(update) =
@@ -158,10 +153,7 @@ impl MintIndexerWorker {
         if !self.needs_backfill() {
             return Ok(());
         }
-        eprintln!(
-            "{}: backfill from slot {}",
-            self.mint.name, self.last_indexed_slot
-        );
+        eprintln!("{}: backfill from slot {}", self.mint.name, self.last_indexed_slot);
         while self.needs_backfill() {
             // Full pages leave room inside the replay window as the finalized head advances.
             self.backfill_batch(self.head_slot).await?;
@@ -176,13 +168,8 @@ impl MintIndexerWorker {
 
     /// Catch up the mint's history, then index finalized transfers as they arrive.
     pub async fn run(mut self, yaml: bool) -> crate::Result<()> {
-        self.backfill()
-            .await
-            .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
-        eprintln!(
-            "{}: streaming from slot {}",
-            self.mint.name, self.last_indexed_slot
-        );
+        self.backfill().await.map_err(|error| format!("mint {}: {error}", self.mint.address))?;
+        eprintln!("{}: streaming from slot {}", self.mint.name, self.last_indexed_slot);
         let mut stream = subscribe(
             self.stream_config.clone(),
             subscription_request(&self.mint, self.last_indexed_slot),
@@ -208,10 +195,7 @@ fn subscription_request(mint: &Mint, last_indexed_slot: u64) -> SubscribeRequest
     SubscribeRequest {
         slots: [(
             "progress".to_string(),
-            SubscribeRequestFilterSlots {
-                filter_by_commitment: Some(true),
-                ..Default::default()
-            },
+            SubscribeRequestFilterSlots { filter_by_commitment: Some(true), ..Default::default() },
         )]
         .into(),
         transactions: [(

@@ -26,9 +26,7 @@ impl FromSql for TokenStandard {
         match value.as_str()? {
             "spl" => Ok(Self::Spl),
             "token-2022" => Ok(Self::Token2022),
-            value => Err(FromSqlError::Other(
-                format!("unknown token standard {value}").into(),
-            )),
+            value => Err(FromSqlError::Other(format!("unknown token standard {value}").into())),
         }
     }
 }

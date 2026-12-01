@@ -13,11 +13,7 @@ use std::{
 impl Database {
     /// Inspect a mint's metadata and saved progress without changing either.
     pub(crate) fn read_mint(&self, address: &str) -> Result<Option<(Mint, Option<u64>)>> {
-        let Some(mint) = self
-            .read_mints()?
-            .into_iter()
-            .find(|mint| mint.address == address)
-        else {
+        let Some(mint) = self.read_mints()?.into_iter().find(|mint| mint.address == address) else {
             return Ok(None);
         };
         let slot = self.connection.query_row(
@@ -77,9 +73,7 @@ fn batch(slot: u64, mut transfers: Vec<Transfer>) -> Vec<Transfer> {
 
 /// Count persisted instruction rows so tests detect duplicates and partial commits.
 fn transfer_count(database: &Database) -> Result<i64> {
-    Ok(database
-        .connection
-        .query_row("SELECT count(*) FROM transfers", [], |row| row.get(0))?)
+    Ok(database.connection.query_row("SELECT count(*) FROM transfers", [], |row| row.get(0))?)
 }
 
 /// Opening worker connections must not create tables or apply database-wide startup settings.
@@ -93,24 +87,19 @@ fn open_only_configures_connection_until_explicit_initialization() -> Result<()>
             .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
     assert_eq!(tables, 0);
     assert!(database.read_mints().is_err());
-    let timeout: i64 = database
-        .connection
-        .pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    let timeout: i64 =
+        database.connection.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
     assert_eq!(timeout, 5_000);
     let foreign_keys: bool =
-        database
-            .connection
-            .pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+        database.connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
     assert!(foreign_keys);
-    let journal: String = database
-        .connection
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let journal: String =
+        database.connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     assert_eq!(journal, "delete");
 
     database.initialize()?;
-    let journal: String = database
-        .connection
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let journal: String =
+        database.connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     assert_eq!(journal, "wal");
     database.read_mints()?;
     Ok(())
@@ -299,15 +288,12 @@ fn worker_reopen_does_not_reseed_deleted_mints_or_change_journal_mode() -> Resul
         let database = Database::connect(file.path())?;
         database.initialize()?;
         database.connection.execute("DELETE FROM mints", [])?;
-        database
-            .connection
-            .pragma_update(None, "journal_mode", "DELETE")?;
+        database.connection.pragma_update(None, "journal_mode", "DELETE")?;
     }
     let database = Database::connect(file.path())?;
     assert!(database.read_mints()?.is_empty());
-    let journal: String = database
-        .connection
-        .pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let journal: String =
+        database.connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     assert_eq!(journal, "delete");
     Ok(())
 }
@@ -316,22 +302,15 @@ fn worker_reopen_does_not_reseed_deleted_mints_or_change_journal_mode() -> Resul
 #[test]
 fn slot_progress_stays_independent_per_mint() -> Result<()> {
     let mut database = database()?;
-    database
-        .connection
-        .execute("DELETE FROM mints WHERE address != 'mint'", [])?;
+    database.connection.execute("DELETE FROM mints WHERE address != 'mint'", [])?;
     add_mint(&database, "another", "Another token")?;
     add_mint(&database, "quiet", "Quiet token")?;
     database.write_transfers(&batch(10, vec![transfer()]))?;
     database.update_slot("mint", 10)?;
     database.write_transfers(&batch(9, vec![transfer()]))?;
     database.update_slot("mint", 9)?;
-    database.write_transfers(&batch(
-        90,
-        vec![Transfer {
-            mint: "another".into(),
-            ..transfer()
-        }],
-    ))?;
+    database
+        .write_transfers(&batch(90, vec![Transfer { mint: "another".into(), ..transfer() }]))?;
     database.update_slot("another", 90)?;
     database.write_transfers(&[])?;
     database.update_slot("mint", 200)?;
@@ -387,9 +366,7 @@ fn empty_batches_skip_writes() -> Result<()> {
     let mut database = Database::connect(":memory:")?;
     database.write_transfers(&[])?;
     database.initialize()?;
-    database
-        .connection
-        .pragma_update(None, "query_only", true)?;
+    database.connection.pragma_update(None, "query_only", true)?;
     database.write_transfers(&[])?;
     assert_eq!(transfer_count(&database)?, 0);
     Ok(())
@@ -428,9 +405,7 @@ fn flat_batch_persists_mixed_mints_and_transaction_headers() -> Result<()> {
          FROM transfers ORDER BY slot_id",
     )?;
     let mut rows = statement.query([])?;
-    for (expected, transfer_type) in transfers
-        .iter()
-        .zip(["transfer", "transfer_checked_with_fee"])
+    for (expected, transfer_type) in transfers.iter().zip(["transfer", "transfer_checked_with_fee"])
     {
         let row = rows.next()?.unwrap();
         assert_eq!(row.get::<_, i64>(0)?, i64::try_from(expected.slot)?);
@@ -440,20 +415,11 @@ fn flat_batch_persists_mixed_mints_and_transaction_headers() -> Result<()> {
         assert_eq!(row.get::<_, Option<String>>(4)?, expected.source_owner);
         assert_eq!(row.get::<_, Option<String>>(5)?, expected.destination_owner);
         assert_eq!(row.get::<_, String>(6)?, expected.amount.to_string());
-        assert_eq!(
-            row.get::<_, Option<String>>(7)?,
-            expected.fee.map(|fee| fee.to_string())
-        );
+        assert_eq!(row.get::<_, Option<String>>(7)?, expected.fee.map(|fee| fee.to_string()));
         assert_eq!(row.get::<_, String>(8)?, expected.signature);
-        assert_eq!(
-            row.get::<_, i64>(9)?,
-            i64::try_from(expected.transaction_index)?
-        );
+        assert_eq!(row.get::<_, i64>(9)?, i64::try_from(expected.transaction_index)?);
         assert_eq!(row.get::<_, u32>(10)?, expected.instruction_index);
-        assert_eq!(
-            row.get::<_, i64>(11)?,
-            expected.inner_instruction_index.map_or(-1, i64::from)
-        );
+        assert_eq!(row.get::<_, i64>(11)?, expected.inner_instruction_index.map_or(-1, i64::from));
         assert_eq!(row.get::<_, String>(12)?, transfer_type);
     }
     assert!(rows.next()?.is_none());
@@ -469,21 +435,10 @@ fn unregistered_mint_rolls_back_mixed_batch() -> Result<()> {
     let mut database = database()?;
     add_mint(&database, "another", "Another token")?;
     let error = database
-        .write_transfers(&batch(
-            10,
-            vec![Transfer {
-                mint: "unknown".into(),
-                ..transfer()
-            }],
-        ))
+        .write_transfers(&batch(10, vec![Transfer { mint: "unknown".into(), ..transfer() }]))
         .unwrap_err();
     assert_eq!(
-        error
-            .downcast_ref::<rusqlite::Error>()
-            .unwrap()
-            .sqlite_error()
-            .unwrap()
-            .extended_code,
+        error.downcast_ref::<rusqlite::Error>().unwrap().sqlite_error().unwrap().extended_code,
         rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
     );
     let mixed = [
@@ -538,10 +493,7 @@ fn transfer_types_are_persisted_and_preserved_on_replay() -> Result<()> {
         let stored = statement
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert_eq!(
-            stored,
-            ["transfer", "transfer_checked", "transfer_checked_with_fee"]
-        );
+        assert_eq!(stored, ["transfer", "transfer_checked", "transfer_checked_with_fee"]);
     }
     Ok(())
 }
@@ -553,21 +505,9 @@ fn amounts_and_fees_preserve_full_u64_range() -> Result<()> {
     database.write_transfers(&batch(
         10,
         vec![
-            Transfer {
-                amount: u64::MAX,
-                fee: Some(u64::MAX),
-                ..transfer()
-            },
-            Transfer {
-                instruction_index: 3,
-                amount: 0,
-                fee: Some(0),
-                ..transfer()
-            },
-            Transfer {
-                instruction_index: 4,
-                ..transfer()
-            },
+            Transfer { amount: u64::MAX, fee: Some(u64::MAX), ..transfer() },
+            Transfer { instruction_index: 3, amount: 0, fee: Some(0), ..transfer() },
+            Transfer { instruction_index: 4, ..transfer() },
         ],
     ))?;
     let mut statement = database.connection.prepare(
@@ -580,10 +520,7 @@ fn amounts_and_fees_preserve_full_u64_range() -> Result<()> {
     assert_eq!(row.get::<_, String>(1)?, u64::MAX.to_string());
     assert_eq!(row.get::<_, String>(2)?, "text");
     assert_eq!(row.get::<_, String>(3)?, "text");
-    assert_eq!(
-        row.get::<_, Option<String>>(4)?.as_deref(),
-        Some("source-wallet")
-    );
+    assert_eq!(row.get::<_, Option<String>>(4)?.as_deref(), Some("source-wallet"));
     assert_eq!(row.get::<_, Option<String>>(5)?, None);
     let row = rows.next()?.unwrap();
     assert_eq!(row.get::<_, String>(0)?, "0");
@@ -601,19 +538,9 @@ fn replay_upserts_only_matching_composite_primary_key() -> Result<()> {
         10,
         vec![
             transfer(),
-            Transfer {
-                inner_instruction_index: Some(0),
-                ..transfer()
-            },
-            Transfer {
-                inner_instruction_index: Some(1),
-                ..transfer()
-            },
-            Transfer {
-                instruction_index: 3,
-                inner_instruction_index: Some(0),
-                ..transfer()
-            },
+            Transfer { inner_instruction_index: Some(0), ..transfer() },
+            Transfer { inner_instruction_index: Some(1), ..transfer() },
+            Transfer { instruction_index: 3, inner_instruction_index: Some(0), ..transfer() },
         ],
     );
     database.write_transfers(&original)?;
@@ -680,12 +607,7 @@ fn write_failure_rolls_back_inserted_and_updated_transfers() -> Result<()> {
          WHEN NEW.instruction_index = 3 BEGIN SELECT RAISE(ABORT, 'test insert failure'); END;",
     )?;
     let tx = [
-        Transfer {
-            slot: 9,
-            signature: "signature-9".into(),
-            amount: 999,
-            ..transfer()
-        },
+        Transfer { slot: 9, signature: "signature-9".into(), amount: 999, ..transfer() },
         transfer(),
         Transfer {
             mint: "another".into(),
@@ -705,9 +627,7 @@ fn write_failure_rolls_back_inserted_and_updated_transfers() -> Result<()> {
     )?;
     assert_eq!(amount, "123");
     assert_eq!(database.read_mint("mint")?.unwrap().1, Some(9));
-    database
-        .connection
-        .execute_batch("DROP TRIGGER reject_transfer")?;
+    database.connection.execute_batch("DROP TRIGGER reject_transfer")?;
     database.write_transfers(&tx)?;
     assert_eq!(transfer_count(&database)?, 3);
     assert_eq!(database.read_mint("mint")?.unwrap().1, Some(9));
@@ -804,12 +724,7 @@ fn foreign_keys_reject_orphans_and_parent_deletion() -> Result<()> {
             .is_err()
     );
     database.write_transfers(&batch(10, vec![transfer()]))?;
-    assert!(
-        database
-            .connection
-            .execute("DELETE FROM mints WHERE address = 'mint'", [])
-            .is_err()
-    );
+    assert!(database.connection.execute("DELETE FROM mints WHERE address = 'mint'", []).is_err());
     Ok(())
 }
 
@@ -831,29 +746,14 @@ fn signed_integer_bounds_are_checked_without_truncation() -> Result<()> {
         "SELECT slot_id, transaction_index, instruction_index, inner_instruction_index FROM transfers",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    assert_eq!(
-        stored,
-        (i64::MAX, i64::MAX, i64::from(u32::MAX), i64::from(u32::MAX))
-    );
+    assert_eq!(stored, (i64::MAX, i64::MAX, i64::from(u32::MAX), i64::from(u32::MAX)));
     for too_large in [i64::MAX as u64 + 1, u64::MAX] {
         assert!(
             database
-                .write_transfers(&[
-                    transfer(),
-                    Transfer {
-                        slot: too_large,
-                        ..transfer()
-                    }
-                ])
+                .write_transfers(&[transfer(), Transfer { slot: too_large, ..transfer() }])
                 .is_err()
         );
-        let invalid_index = [
-            transfer(),
-            Transfer {
-                transaction_index: too_large,
-                ..transfer()
-            },
-        ];
+        let invalid_index = [transfer(), Transfer { transaction_index: too_large, ..transfer() }];
         assert!(database.write_transfers(&invalid_index).is_err());
     }
     assert_eq!(database.read_mint("mint")?.unwrap().1, None);
@@ -891,13 +791,7 @@ fn reopening_preserves_checkpoint_independently_of_transfer_replay() -> Result<(
 
     database.write_transfers(&original)?;
     assert_eq!(transfer_count(&database)?, 1);
-    database.write_transfers(&batch(
-        10,
-        vec![Transfer {
-            instruction_index: 3,
-            ..transfer()
-        }],
-    ))?;
+    database.write_transfers(&batch(10, vec![Transfer { instruction_index: 3, ..transfer() }]))?;
     assert_eq!(transfer_count(&database)?, 2);
     assert_eq!(database.read_mint("mint")?.unwrap().1, Some(11));
     Ok(())
@@ -924,13 +818,7 @@ fn concurrent_workers_write_different_mints_in_same_wal_file() -> Result<()> {
                 barrier.wait();
                 let mut database = opened?;
                 for slot in 1..=if address == "mint" { 40 } else { 60 } {
-                    let mut tx = batch(
-                        slot,
-                        vec![Transfer {
-                            mint: address.into(),
-                            ..transfer()
-                        }],
-                    );
+                    let mut tx = batch(slot, vec![Transfer { mint: address.into(), ..transfer() }]);
                     tx[0].signature = format!("{address}-{slot}");
                     database.write_transfers(&tx)?;
                     database.write_transfers(&tx)?;

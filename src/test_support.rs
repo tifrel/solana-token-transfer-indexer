@@ -18,18 +18,11 @@ impl DatabaseFile {
         let directory = std::env::temp_dir().join(format!(
             "helius-test-{}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed),
         ));
         std::fs::create_dir(&directory).unwrap();
-        let path = directory
-            .join("transfers.sqlite")
-            .to_str()
-            .unwrap()
-            .to_owned();
+        let path = directory.join("transfers.sqlite").to_str().unwrap().to_owned();
         Self { directory, path }
     }
 

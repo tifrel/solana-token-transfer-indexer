@@ -88,20 +88,14 @@ async fn pages_refresh_head_preserve_indexes_and_handoff_inclusively() {
         vec![
             (first_end, json!({"result": first_block.clone()})),
             (first_end, json!({"result": first_block})),
-            (
-                first_end + 1,
-                json!({"result": block(vec![failed, rpc_transfer(8)])}),
-            ),
+            (first_end + 1, json!({"result": block(vec![failed, rpc_transfer(8)])})),
         ],
     );
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
     cfg.backfill_threshold = 100;
 
-    fixture
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = 10", [])
-        .unwrap();
+    fixture.connection().execute("UPDATE mints SET last_indexed_slot = 10", []).unwrap();
     let mut worker = init_worker(&cfg, fixture.mint(&mint), initial_head).unwrap();
     worker.backfill().await.unwrap();
 
@@ -122,29 +116,16 @@ async fn pages_refresh_head_preserve_indexes_and_handoff_inclusively() {
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    assert_eq!(
-        positions,
-        [(first_end as i64, 1), (first_end as i64 + 1, 1)]
-    );
+    assert_eq!(positions, [(first_end as i64, 1), (first_end as i64 + 1, 1)]);
     let requests = server.join().unwrap();
     let ranges: Vec<_> = requests
         .iter()
         .filter(|request| request["method"] == "getBlocks")
         .map(|request| {
-            (
-                request["params"][0].as_u64().unwrap(),
-                request["params"][1].as_u64().unwrap(),
-            )
+            (request["params"][0].as_u64().unwrap(), request["params"][1].as_u64().unwrap())
         })
         .collect();
-    assert_eq!(
-        ranges,
-        [
-            (10, first_end),
-            (first_end, second_end),
-            (second_end, third_end)
-        ]
-    );
+    assert_eq!(ranges, [(10, first_end), (first_end, second_end), (second_end, third_end)]);
 }
 
 /// Advancing past the cutoff leaves enough replay margin to hand off when the head moves.
@@ -152,10 +133,7 @@ async fn pages_refresh_head_preserve_indexes_and_handoff_inclusively() {
 async fn advancing_head_does_not_keep_backfill_chasing_the_cutoff() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    fixture
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = 200", [])
-        .unwrap();
+    fixture.connection().execute("UPDATE mints SET last_indexed_slot = 200", []).unwrap();
     let page_end = 200 + BACKFILL_PAGE_SLOTS - 1;
     let initial_head = page_end + 11;
     let refreshed_head = initial_head + 3;
@@ -180,15 +158,8 @@ async fn advancing_head_does_not_keep_backfill_chasing_the_cutoff() {
     );
     assert_eq!(fixture.transfer_count(), 1);
     let requests = server.join().unwrap();
-    assert_eq!(
-        requests.len(),
-        3,
-        "handoff must not fetch another tiny page"
-    );
-    assert_eq!(
-        requests[0]["params"],
-        json!([200, page_end, {"commitment": "finalized"}])
-    );
+    assert_eq!(requests.len(), 3, "handoff must not fetch another tiny page");
+    assert_eq!(requests[0]["params"], json!([200, page_end, {"commitment": "finalized"}]));
 }
 
 /// A zero threshold still hands off at the sampled head instead of chasing newer slots forever.
@@ -196,14 +167,9 @@ async fn advancing_head_does_not_keep_backfill_chasing_the_cutoff() {
 async fn reaching_sampled_head_hands_off_without_another_head_query() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    fixture
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = 200", [])
-        .unwrap();
-    let (endpoint, server) = serve(vec![
-        json!({"result": [210]}),
-        json!({"result": block(vec![rpc_transfer(9)])}),
-    ]);
+    fixture.connection().execute("UPDATE mints SET last_indexed_slot = 200", []).unwrap();
+    let (endpoint, server) =
+        serve(vec![json!({"result": [210]}), json!({"result": block(vec![rpc_transfer(9)])})]);
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
     cfg.backfill_threshold = 0;
@@ -212,10 +178,7 @@ async fn reaching_sampled_head_hands_off_without_another_head_query() {
 
     assert_eq!(worker.last_indexed_slot, 210);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(210));
-    assert_eq!(
-        subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
-        Some(210)
-    );
+    assert_eq!(subscription_request(&worker.mint, worker.last_indexed_slot).from_slot, Some(210));
     assert_eq!(fixture.transfer_count(), 1);
     let requests = server.join().unwrap();
     assert_eq!(requests.len(), 2);
@@ -242,12 +205,7 @@ async fn overlapping_block_fetches_persist_in_slot_order() {
     let (endpoint, server) = serve_reordered_blocks(
         slots
             .iter()
-            .map(|&slot| {
-                (
-                    slot,
-                    json!({"result": block(vec![rpc_transfer(slot as u8)])}),
-                )
-            })
+            .map(|&slot| (slot, json!({"result": block(vec![rpc_transfer(slot as u8)])})))
             .collect(),
     );
     let mut cfg = config(fixture.path());
@@ -269,18 +227,12 @@ async fn overlapping_block_fetches_persist_in_slot_order() {
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    assert_eq!(
-        persisted,
-        slots.iter().map(|&slot| slot as i64).collect::<Vec<_>>()
-    );
+    assert_eq!(persisted, slots.iter().map(|&slot| slot as i64).collect::<Vec<_>>());
     assert_eq!(fixture.transfer_count(), slots.len() as i64);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(through_slot));
     assert_eq!(worker.last_indexed_slot, through_slot);
     assert_eq!(requests.len(), slots.len() + 1);
-    assert_eq!(
-        requests[0]["params"],
-        json!([8, through_slot, {"commitment": "finalized"}])
-    );
+    assert_eq!(requests[0]["params"], json!([8, through_slot, {"commitment": "finalized"}]));
 }
 
 /// A buffered later success must not move progress past an earlier null or RPC error.
@@ -292,10 +244,7 @@ async fn later_block_success_cannot_skip_an_earlier_fetch_failure() {
     ] {
         let mint = bs58::encode([3; 32]).into_string();
         let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-        fixture
-            .connection()
-            .execute("UPDATE mints SET last_indexed_slot = 8", [])
-            .unwrap();
+        fixture.connection().execute("UPDATE mints SET last_indexed_slot = 8", []).unwrap();
         let slots: Vec<u64> = (10..26).step_by(2).collect();
         let through_slot = slots.last().unwrap() + 2;
         let (endpoint, server) = serve_reordered_blocks(
@@ -320,17 +269,10 @@ async fn later_block_success_cannot_skip_an_earlier_fetch_failure() {
         )
         .await;
         let requests = server.join().unwrap();
-        let error = result
-            .expect("parallel backfill timed out")
-            .unwrap_err()
-            .to_string();
+        let error = result.expect("parallel backfill timed out").unwrap_err().to_string();
 
         assert!(error.contains("getBlock slot 10"), "{error}");
-        let expected = if failure.get("error").is_some() {
-            "-32004"
-        } else {
-            "null"
-        };
+        let expected = if failure.get("error").is_some() { "-32004" } else { "null" };
         assert!(error.contains(expected), "{error}");
         assert_eq!(fixture.transfer_count(), 0);
         assert_eq!(fixture.last_indexed_slot(&mint), Some(8));
@@ -348,10 +290,7 @@ async fn later_block_success_cannot_skip_an_earlier_fetch_failure() {
 async fn partial_historical_block_is_replayed_after_failure() {
     let mint = bs58::encode([3; 32]).into_string();
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    fixture
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = 8", [])
-        .unwrap();
+    fixture.connection().execute("UPDATE mints SET last_indexed_slot = 8", []).unwrap();
     let mut broken = rpc_transfer(8);
     broken["transaction"]["message"]["instructions"][0]["data"] = json!("");
     let (endpoint, server) = serve(vec![
@@ -361,14 +300,7 @@ async fn partial_historical_block_is_replayed_after_failure() {
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
     let mut worker = init_worker(&cfg, fixture.mint(&mint), 123).unwrap();
-    assert!(
-        worker
-            .backfill_batch(20)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("no discriminator")
-    );
+    assert!(worker.backfill_batch(20).await.unwrap_err().to_string().contains("no discriminator"));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(8));
     assert_eq!(worker.last_indexed_slot, 8);
     assert_eq!(fixture.transfer_count(), 1);
@@ -403,10 +335,8 @@ async fn checkpoint_persistence_failure_keeps_the_last_committed_worker_cursor()
                  BEGIN SELECT RAISE(ABORT, 'checkpoint write failed'); END;"
             ))
             .unwrap();
-        let (endpoint, server) = serve(vec![
-            json!({"result": [10]}),
-            json!({"result": block(vec![])}),
-        ]);
+        let (endpoint, server) =
+            serve(vec![json!({"result": [10]}), json!({"result": block(vec![])})]);
         let mut cfg = config(fixture.path());
         cfg.rpc_endpoint = endpoint;
         let mut worker = init_worker(&cfg, fixture.mint(&mint), 123).unwrap();
@@ -426,10 +356,7 @@ async fn invalid_slot_lists_do_not_advance_progress() {
     for slots in [vec![11, 10], vec![10, 10], vec![9], vec![21]] {
         let mint = bs58::encode([3; 32]).into_string();
         let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-        fixture
-            .connection()
-            .execute("UPDATE mints SET last_indexed_slot = 10", [])
-            .unwrap();
+        fixture.connection().execute("UPDATE mints SET last_indexed_slot = 10", []).unwrap();
         let (endpoint, server) = serve(vec![json!({"result": slots})]);
         let mut cfg = config(fixture.path());
         cfg.rpc_endpoint = endpoint;
@@ -450,10 +377,7 @@ async fn missing_transactions_do_not_advance_progress() {
     for omitted in [true, false] {
         let mint = bs58::encode([3; 32]).into_string();
         let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
-        fixture
-            .connection()
-            .execute("UPDATE mints SET last_indexed_slot = 8", [])
-            .unwrap();
+        fixture.connection().execute("UPDATE mints SET last_indexed_slot = 8", []).unwrap();
         let mut incomplete = block(vec![]);
         if omitted {
             incomplete.as_object_mut().unwrap().remove("transactions");
@@ -489,12 +413,8 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
     let mint = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU".to_owned();
     let historical = TemporaryDatabase::new(std::slice::from_ref(&mint));
     let streamed = TemporaryDatabase::new(std::slice::from_ref(&mint));
-    historical
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = ?1", [start as i64])?;
-    streamed
-        .connection()
-        .execute("UPDATE mints SET last_indexed_slot = ?1", [start as i64])?;
+    historical.connection().execute("UPDATE mints SET last_indexed_slot = ?1", [start as i64])?;
+    streamed.connection().execute("UPDATE mints SET last_indexed_slot = ?1", [start as i64])?;
     cfg.database_path = historical.path().to_owned();
     let mut historical_worker = MintIndexerWorker::init(&cfg, historical.mint(&mint), end, &rpc)?;
     tokio::time::timeout(
@@ -539,10 +459,7 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
         let differences: i64 = connection.query_row(&format!(
             "SELECT count(*) FROM (SELECT * FROM {left}.transfers EXCEPT SELECT * FROM {right}.transfers)"
         ), [], |row| row.get(0))?;
-        assert_eq!(
-            differences, 0,
-            "historical and streamed transfer rows differ"
-        );
+        assert_eq!(differences, 0, "historical and streamed transfer rows differ");
     }
     println!(
         "devnet slots {start}..={end}: {} historical transfers, {} streamed transfers; rows match exactly",

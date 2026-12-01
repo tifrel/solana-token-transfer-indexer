@@ -15,11 +15,7 @@ fn mint(program: &str) -> Mint {
         address: address(12),
         name: "Test".into(),
         decimals: 6,
-        standard: if program == SPL_TOKEN {
-            TokenStandard::Spl
-        } else {
-            TokenStandard::Token2022
-        },
+        standard: if program == SPL_TOKEN { TokenStandard::Spl } else { TokenStandard::Token2022 },
     }
 }
 
@@ -48,18 +44,8 @@ fn balance(index: u32, owner: u8, program: &str) -> Value {
 }
 
 fn fixture(program: &str, tag: u8) -> Value {
-    let accounts = if tag == 3 {
-        vec![1, 2, 0]
-    } else {
-        vec![1, 5, 2, 0]
-    };
-    let mut keys = vec![
-        address(10),
-        address(11),
-        address(13),
-        program.into(),
-        address(15),
-    ];
+    let accounts = if tag == 3 { vec![1, 2, 0] } else { vec![1, 5, 2, 0] };
+    let mut keys = vec![address(10), address(11), address(13), program.into(), address(15)];
     if tag != 3 {
         keys.push(address(12));
     }
@@ -113,16 +99,10 @@ fn expected_transfer(tag: u8) -> Transfer {
 
 #[test]
 fn json_and_native_grpc_converge_on_shared_decoder() {
-    for (program, tag) in [
-        (SPL_TOKEN, 3),
-        (SPL_TOKEN, 12),
-        (TOKEN_2022, 3),
-        (TOKEN_2022, 12),
-        (TOKEN_2022, 26),
-    ] {
-        let update = normalize(fixture(program, tag), &address(12))
-            .unwrap()
-            .unwrap();
+    for (program, tag) in
+        [(SPL_TOKEN, 3), (SPL_TOKEN, 12), (TOKEN_2022, 3), (TOKEN_2022, 12), (TOKEN_2022, 26)]
+    {
+        let update = normalize(fixture(program, tag), &address(12)).unwrap().unwrap();
         let mut keys = vec![
             vec![10; 32],
             vec![11; 32],
@@ -153,11 +133,7 @@ fn json_and_native_grpc_converge_on_shared_decoder() {
                         account_keys: keys,
                         instructions: vec![CompiledInstruction {
                             program_id_index: 3,
-                            accounts: if tag == 3 {
-                                vec![1, 2, 0]
-                            } else {
-                                vec![1, 5, 2, 0]
-                            },
+                            accounts: if tag == 3 { vec![1, 2, 0] } else { vec![1, 5, 2, 0] },
                             data: payload(tag),
                         }],
                         ..Default::default()
@@ -227,11 +203,7 @@ fn matching_ignores_owner_and_amount_and_is_exact() {
         }
     }
     assert!(normalize(value, &address(12)).unwrap().is_none());
-    assert!(
-        normalize(fixture(SPL_TOKEN, 3), &format!("{}x", address(12)))
-            .unwrap()
-            .is_none()
-    );
+    assert!(normalize(fixture(SPL_TOKEN, 3), &format!("{}x", address(12))).unwrap().is_none());
 }
 
 /// Token-balance snapshots must be present even when the mint appears in static keys.
@@ -256,10 +228,7 @@ fn missing_or_null_loaded_addresses_preserve_static_key_matching() {
     for missing in [false, true] {
         let mut value = fixture(SPL_TOKEN, 12);
         if missing {
-            value["meta"]
-                .as_object_mut()
-                .unwrap()
-                .remove("loadedAddresses");
+            value["meta"].as_object_mut().unwrap().remove("loadedAddresses");
         } else {
             value["meta"]["loadedAddresses"] = Value::Null;
         }
@@ -293,11 +262,7 @@ fn keys_only_match_in_static_writable_or_readonly_but_not_lookup_table_key() {
             }]);
         }
         let update = normalize(value, &address(12)).unwrap().unwrap();
-        assert!(
-            extract_transfers(&update, &mint(SPL_TOKEN))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(extract_transfers(&update, &mint(SPL_TOKEN)).unwrap().is_empty());
     }
     let mut value = fixture(SPL_TOKEN, 3);
     value["version"] = json!(0);
@@ -332,28 +297,18 @@ fn loaded_order_and_cpi_coordinates_survive_normalization() {
     value["meta"]["postTokenBalances"] = json!([balance(4, 22, SPL_TOKEN)]);
     let update = normalize(value, &address(12)).unwrap().unwrap();
     let meta = update.transaction.as_ref().unwrap().meta.as_ref().unwrap();
-    assert_eq!(
-        meta.loaded_writable_addresses,
-        vec![vec![11; 32], vec![13; 32]]
-    );
+    assert_eq!(meta.loaded_writable_addresses, vec![vec![11; 32], vec![13; 32]]);
     assert_eq!(meta.loaded_readonly_addresses, vec![vec![12; 32]]);
 
     let mut expected = expected_transfer(12);
     expected.instruction_index = 1;
     expected.inner_instruction_index = Some(1);
-    assert_eq!(
-        extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
-        vec![expected]
-    );
+    assert_eq!(extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(), vec![expected]);
 }
 
 #[test]
 fn missing_or_incomplete_loaded_addresses_errors_even_before_mint_matching() {
-    for loaded in [
-        None,
-        Some(Value::Null),
-        Some(json!({"writable": [], "readonly": []})),
-    ] {
+    for loaded in [None, Some(Value::Null), Some(json!({"writable": [], "readonly": []}))] {
         let mut value = fixture(SPL_TOKEN, 3);
         value["version"] = json!(0);
         value["transaction"]["message"]["addressTableLookups"] = json!([{
@@ -362,10 +317,7 @@ fn missing_or_incomplete_loaded_addresses_errors_even_before_mint_matching() {
         if let Some(loaded) = loaded {
             value["meta"]["loadedAddresses"] = loaded;
         } else {
-            value["meta"]
-                .as_object_mut()
-                .unwrap()
-                .remove("loadedAddresses");
+            value["meta"].as_object_mut().unwrap().remove("loadedAddresses");
         }
         let error = normalize(value, &address(99)).unwrap_err();
         assert!(error.to_string().contains("loadedAddresses"));
@@ -375,10 +327,7 @@ fn missing_or_incomplete_loaded_addresses_errors_even_before_mint_matching() {
 #[test]
 fn vote_filter_is_exactly_legacy_simple_vote_not_any_vote_program_presence() {
     let mut vote = fixture(SPL_TOKEN, 3);
-    vote["transaction"]["message"]["accountKeys"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!(VOTE_PROGRAM));
+    vote["transaction"]["message"]["accountKeys"].as_array_mut().unwrap().push(json!(VOTE_PROGRAM));
     vote["transaction"]["message"]["instructions"] = json!([instruction(5, &[], &[])]);
     for count in [1, 2, 3] {
         let mut value = vote.clone();
@@ -391,11 +340,7 @@ fn vote_filter_is_exactly_legacy_simple_vote_not_any_vote_program_presence() {
         value["version"] = json!(version);
         let update = normalize(value, &address(12)).unwrap().unwrap();
         assert!(!update.transaction.as_ref().unwrap().is_vote);
-        assert!(
-            extract_transfers(&update, &mint(SPL_TOKEN))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(extract_transfers(&update, &mint(SPL_TOKEN)).unwrap().is_empty());
     }
     // Vote + ComputeBudget is not simple, even though the vote is a top-level call.
     let mut combined = vote.clone();
@@ -403,10 +348,11 @@ fn vote_filter_is_exactly_legacy_simple_vote_not_any_vote_program_presence() {
         .as_array_mut()
         .unwrap()
         .push(json!("ComputeBudget111111111111111111111111111111"));
-    combined["transaction"]["message"]["instructions"]
-        .as_array_mut()
-        .unwrap()
-        .push(instruction(6, &[], &[]));
+    combined["transaction"]["message"]["instructions"].as_array_mut().unwrap().push(instruction(
+        6,
+        &[],
+        &[],
+    ));
     assert!(normalize(combined, &address(12)).unwrap().is_some());
     let mut cpi = vote.clone();
     cpi["transaction"]["message"]["instructions"] = json!([instruction(4, &[], &[])]);
@@ -445,10 +391,7 @@ fn unavailable_inner_recording_is_not_an_empty_recording() {
     for missing in [false, true] {
         let mut value = fixture(SPL_TOKEN, 3);
         if missing {
-            value["meta"]
-                .as_object_mut()
-                .unwrap()
-                .remove("innerInstructions");
+            value["meta"].as_object_mut().unwrap().remove("innerInstructions");
         } else {
             value["meta"]["innerInstructions"] = Value::Null;
         }
@@ -463,19 +406,8 @@ fn unavailable_inner_recording_is_not_an_empty_recording() {
                 .contains("inner instruction recording unavailable")
         );
     }
-    let update = normalize(fixture(SPL_TOKEN, 3), &address(12))
-        .unwrap()
-        .unwrap();
-    assert!(
-        !update
-            .transaction
-            .as_ref()
-            .unwrap()
-            .meta
-            .as_ref()
-            .unwrap()
-            .inner_instructions_none
-    );
+    let update = normalize(fixture(SPL_TOKEN, 3), &address(12)).unwrap().unwrap();
+    assert!(!update.transaction.as_ref().unwrap().meta.as_ref().unwrap().inner_instructions_none);
 }
 
 #[test]
@@ -522,11 +454,7 @@ fn unexpected_transaction_encodings_are_rejected() {
     let parsed = serde_json::from_value(parsed).unwrap();
     assert!(transaction_update(123, 42, parsed, &address(12)).is_err());
 
-    for encoding in [
-        json!("base58"),
-        json!(["base58", "base58"]),
-        json!(["base64", "base64"]),
-    ] {
+    for encoding in [json!("base58"), json!(["base58", "base58"]), json!(["base64", "base64"])] {
         let mut value = fixture(SPL_TOKEN, 3);
         value["transaction"] = encoding;
         let transaction = serde_json::from_value(value).unwrap();
@@ -552,15 +480,9 @@ fn parsed_inner_instructions_are_rejected() {
 #[test]
 fn first_signature_is_required_and_additional_signatures_are_unused() {
     let mut value = fixture(SPL_TOKEN, 3);
-    value["transaction"]["signatures"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("!"));
+    value["transaction"]["signatures"].as_array_mut().unwrap().push(json!("!"));
     let update = normalize(value.clone(), &address(12)).unwrap().unwrap();
-    assert_eq!(
-        extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(),
-        vec![expected_transfer(3)]
-    );
+    assert_eq!(extract_transfers(&update, &mint(SPL_TOKEN)).unwrap(), vec![expected_transfer(3)]);
 
     value["transaction"]["signatures"] = json!([]);
     let error = normalize(value, &address(12)).unwrap_err();

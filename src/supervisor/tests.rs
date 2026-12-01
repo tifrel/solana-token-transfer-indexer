@@ -16,14 +16,8 @@ impl TestDatabase {
     /// Create an initialized on-disk registry without the default seeds.
     fn new() -> Self {
         let file = DatabaseFile::new();
-        Database::connect(file.path())
-            .unwrap()
-            .initialize()
-            .unwrap();
-        rusqlite::Connection::open(file.path())
-            .unwrap()
-            .execute("DELETE FROM mints", [])
-            .unwrap();
+        Database::connect(file.path()).unwrap().initialize().unwrap();
+        rusqlite::Connection::open(file.path()).unwrap().execute("DELETE FROM mints", []).unwrap();
         Self { file }
     }
 
@@ -41,10 +35,7 @@ impl TestDatabase {
 
     /// Read fresh registry state through the same query used by the supervisor.
     fn mints(&self) -> Vec<Mint> {
-        Database::connect(self.file.path())
-            .unwrap()
-            .read_mints()
-            .unwrap()
+        Database::connect(self.file.path()).unwrap().read_mints().unwrap()
     }
 
     fn rpc(&self) -> RpcClient {
@@ -110,10 +101,7 @@ fn registry_reads_use_stored_indexing_progress_without_writing_to_mints() {
         assert_eq!(saved.decimals, 6);
         assert_eq!(saved.standard, crate::model::TokenStandard::Spl);
         assert_eq!(database.read_mint("empty").unwrap().unwrap().1, Some(201));
-        assert_eq!(
-            database.read_mint("saved").unwrap(),
-            Some((saved.clone(), Some(200)))
-        );
+        assert_eq!(database.read_mint("saved").unwrap(), Some((saved.clone(), Some(200))));
     }
     connection
         .execute(
@@ -135,13 +123,8 @@ async fn initialization_failure_does_not_start_a_task_or_stop_existing_mints() {
     database.insert("unavailable");
     database.insert("live");
     let mut cfg = database.config();
-    cfg.database_path = database
-        .file
-        .directory
-        .join("missing/transfers.sqlite")
-        .to_str()
-        .unwrap()
-        .to_owned();
+    cfg.database_path =
+        database.file.directory.join("missing/transfers.sqlite").to_str().unwrap().to_owned();
     let mut tasks = JoinSet::new();
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("live".into(), live.clone())]);
@@ -164,19 +147,10 @@ async fn failed_worker_is_reinitialized_without_restarting_other_mints() {
     let mut tasks = JoinSet::new();
     let failed = tasks.spawn(async { Err("test processing failure".into()) });
     let live = tasks.spawn(pending());
-    let mut active = HashMap::from([
-        (address.clone(), failed.clone()),
-        ("live".into(), live.clone()),
-    ]);
+    let mut active =
+        HashMap::from([(address.clone(), failed.clone()), ("live".into(), live.clone())]);
     finished(&failed).await;
-    reconcile_workers(
-        database.mints(),
-        &database.config(),
-        123,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
+    reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
     assert_ne!(active[&address].id(), failed.id());
     assert_eq!(active["live"].id(), live.id());
     assert!(!live.is_finished());
@@ -192,14 +166,7 @@ async fn repeated_registry_reads_do_not_duplicate_or_restart_running_workers() {
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("live".into(), live.clone())]);
     for _ in 0..3 {
-        reconcile_workers(
-            database.mints(),
-            &database.config(),
-            123,
-            &rpc,
-            &mut tasks,
-            &mut active,
-        );
+        reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
     }
     assert_eq!(active.len(), 1);
     assert_eq!(active["live"].id(), live.id());
@@ -215,24 +182,10 @@ async fn discovers_and_initializes_new_mints_without_restarting_existing_workers
     let mut tasks = JoinSet::new();
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("live".into(), live.clone())]);
-    reconcile_workers(
-        database.mints(),
-        &database.config(),
-        123,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
+    reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
     let address = bs58::encode([3; 32]).into_string();
     database.insert(&address);
-    reconcile_workers(
-        database.mints(),
-        &database.config(),
-        123,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
+    reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
     assert!(active.contains_key(&address));
     assert_eq!(active["live"].id(), live.id());
     assert_eq!(tasks.len(), 2);
@@ -252,20 +205,8 @@ async fn removed_mint_is_cancelled_without_stopping_other_mints() {
     });
     let live = tasks.spawn(pending());
     let mut active = HashMap::from([("removed".into(), removed), ("live".into(), live.clone())]);
-    reconcile_workers(
-        database.mints(),
-        &database.config(),
-        123,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_secs(2), dropped)
-            .await
-            .unwrap()
-            .is_err()
-    );
+    reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
+    assert!(tokio::time::timeout(Duration::from_secs(2), dropped).await.unwrap().is_err());
     assert!(!active.contains_key("removed"));
     assert_eq!(active["live"].id(), live.id());
     assert!(!live.is_finished());
@@ -282,19 +223,10 @@ async fn panicked_worker_is_reinitialized_without_stopping_other_mints() {
     let mut tasks = JoinSet::new();
     let panicked = tasks.spawn(async { panic!("test worker panic") });
     let live = tasks.spawn(pending());
-    let mut active = HashMap::from([
-        (address.clone(), panicked.clone()),
-        ("live".into(), live.clone()),
-    ]);
+    let mut active =
+        HashMap::from([(address.clone(), panicked.clone()), ("live".into(), live.clone())]);
     finished(&panicked).await;
-    reconcile_workers(
-        database.mints(),
-        &database.config(),
-        123,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
+    reconcile_workers(database.mints(), &database.config(), 123, &rpc, &mut tasks, &mut active);
     assert_ne!(active[&address].id(), panicked.id());
     assert_eq!(active["live"].id(), live.id());
     assert!(!live.is_finished());

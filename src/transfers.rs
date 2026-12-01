@@ -30,10 +30,7 @@ pub fn extract_transfers(
     update: &SubscribeUpdateTransaction,
     mint: &Mint,
 ) -> Result<Vec<Transfer>> {
-    let info = update
-        .transaction
-        .as_ref()
-        .ok_or("missing transaction info")?;
+    let info = update.transaction.as_ref().ok_or("missing transaction info")?;
     if info.is_vote {
         return Ok(Vec::new());
     }
@@ -64,9 +61,8 @@ pub fn extract_transfers(
     // account_index addresses the resolved keys, not the token-balance row position.
     // Keep both snapshots: created accounts may appear only post, closed accounts only pre.
     let mut balances = vec![[None; 2]; keys.len()];
-    for (side, snapshot) in [&meta.pre_token_balances, &meta.post_token_balances]
-        .into_iter()
-        .enumerate()
+    for (side, snapshot) in
+        [&meta.pre_token_balances, &meta.post_token_balances].into_iter().enumerate()
     {
         for balance in snapshot {
             balances[balance.account_index as usize][side] = Some(balance);
@@ -177,9 +173,7 @@ impl Decoder<'_> {
                 .flatten()
                 .map(|balance| balance.mint.as_str())
                 .filter(|mint| !mint.is_empty());
-            let mint = candidates
-                .next()
-                .ok_or("unchecked transfer is missing mint metadata")?;
+            let mint = candidates.next().ok_or("unchecked transfer is missing mint metadata")?;
             if candidates.any(|candidate| candidate != mint) {
                 return Err("ambiguous mint metadata".into());
             }
@@ -220,9 +214,7 @@ struct ParsedTransfer {
 
 /// Decode a supported transfer's type, amount, and explicit fee.
 fn parse_transfer_data(data: &[u8], standard: TokenStandard) -> Result<Option<ParsedTransfer>> {
-    let tag = *data
-        .first()
-        .ok_or("token instruction has no discriminator")?;
+    let tag = *data.first().ok_or("token instruction has no discriminator")?;
     // Whitelist before unpacking: unsupported instructions are ignored even if malformed.
     // Both programs share the public Transfer and TransferChecked layouts.
     let (transfer_type, amount, fee) = match tag {
@@ -249,11 +241,7 @@ fn parse_transfer_data(data: &[u8], standard: TokenStandard) -> Result<Option<Pa
         _ => return Ok(None),
     };
 
-    Ok(Some(ParsedTransfer {
-        transfer_type,
-        amount,
-        fee,
-    }))
+    Ok(Some(ParsedTransfer { transfer_type, amount, fee }))
 }
 
 /// Find a token account's owner from the transaction's token-balance snapshots.

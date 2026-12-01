@@ -15,14 +15,7 @@ pub async fn run(database: Database, head_slot: u64, cfg: Config, rpc: RpcClient
     let mut tasks = JoinSet::new();
     let mut active = HashMap::new();
 
-    reconcile_workers(
-        database.read_mints()?,
-        &cfg,
-        head_slot,
-        &rpc,
-        &mut tasks,
-        &mut active,
-    );
+    reconcile_workers(database.read_mints()?, &cfg, head_slot, &rpc, &mut tasks, &mut active);
 
     let mut poll = tokio::time::interval(REGISTRY_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

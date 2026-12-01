@@ -24,12 +24,7 @@ pub(crate) fn block(transactions: Vec<Value>) -> Value {
 
 /// Serve exactly these JSON responses, returning captured request bodies on join.
 pub(crate) fn serve(responses: Vec<Value>) -> (String, JoinHandle<Vec<Value>>) {
-    serve_http(
-        responses
-            .into_iter()
-            .map(|body| (200, body.to_string()))
-            .collect(),
-    )
+    serve_http(responses.into_iter().map(|body| (200, body.to_string())).collect())
 }
 
 /// A finite native server keeps async tests independent of a mocking package.
@@ -70,12 +65,8 @@ fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     };
     // Accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut reader = BufReader::new(&mut stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -96,10 +87,7 @@ fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     let mut request = vec![0; content_length.expect("JSON request needs Content-Length")];
     reader.read_exact(&mut request).unwrap();
     let request: Value = serde_json::from_slice(&request).unwrap();
-    assert!(
-        request.is_object(),
-        "expected an individual JSON-RPC request"
-    );
+    assert!(request.is_object(), "expected an individual JSON-RPC request");
     (stream, request)
 }
 
@@ -265,11 +253,8 @@ fn yaml_prints_raw_http_responses_before_decoding() {
         }}),
     ];
     if let Ok(yaml) = std::env::var("HELIUS_TEST_RAW_RPC_YAML") {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(
+            async {
                 let (endpoint, server) = serve(responses);
                 let rpc = RpcClient::new(
                     &endpoint,
@@ -285,7 +270,8 @@ fn yaml_prints_raw_http_responses_before_decoding() {
                     assert_eq!(result.is_ok(), succeeds);
                 }
                 assert_eq!(server.join().unwrap().len(), 3);
-            });
+            },
+        );
         return;
     }
 
@@ -321,10 +307,8 @@ fn yaml_prints_raw_http_responses_before_decoding() {
 
 #[tokio::test]
 async fn empty_results_and_nullable_block_time_are_valid() {
-    let (endpoint, server) = serve(vec![
-        json!({ "result": [] }),
-        json!({ "result": block(vec![]) }),
-    ]);
+    let (endpoint, server) =
+        serve(vec![json!({ "result": [] }), json!({ "result": block(vec![]) })]);
     let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
     assert!(rpc.get_blocks(100, 199).await.unwrap().is_empty());
     let block = rpc.get_block(102).await.unwrap();
@@ -377,10 +361,8 @@ async fn rpc_errors_keep_method_and_slot_but_not_error_data() {
 
 #[tokio::test]
 async fn http_and_json_errors_never_include_authenticated_urls() {
-    let (endpoint, server) = serve_http(vec![
-        (503, "unavailable".into()),
-        (200, "invalid json".into()),
-    ]);
+    let (endpoint, server) =
+        serve_http(vec![(503, "unavailable".into()), (200, "invalid json".into())]);
     let rpc = RpcClient::new(&endpoint, "test-secret", 10.try_into().unwrap(), false).unwrap();
     for expected in ["503", "decoding"] {
         let error = rpc.get_block(102).await.err().unwrap().to_string();
@@ -418,10 +400,7 @@ fn configured_key_replaces_all_endpoint_keys_and_preserves_other_parameters() {
     let query: Vec<_> = rpc.endpoint.query_pairs().collect();
     assert_eq!(
         query,
-        vec![
-            ("network".into(), "explicit".into()),
-            ("api-key".into(), "new +/&?key".into())
-        ]
+        vec![("network".into(), "explicit".into()), ("api-key".into(), "new +/&?key".into())]
     );
     assert_eq!(rpc.endpoint.path(), "/rpc");
 }

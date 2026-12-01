@@ -88,10 +88,7 @@ fn transaction() -> SubscribeUpdateTransaction {
                     mint: bs58::encode(mint).into_string(),
                     owner: bs58::encode([6; 32]).into_string(),
                     program_id: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA".into(),
-                    ui_token_amount: Some(UiTokenAmount {
-                        decimals: 6,
-                        ..Default::default()
-                    }),
+                    ui_token_amount: Some(UiTokenAmount { decimals: 6, ..Default::default() }),
                 }],
                 ..Default::default()
             }),
@@ -106,9 +103,7 @@ fn two_mint_transaction() -> SubscribeUpdateTransaction {
     let mut update = transaction();
     let info = update.transaction.as_mut().unwrap();
     let message = info.transaction.as_mut().unwrap().message.as_mut().unwrap();
-    message
-        .account_keys
-        .extend([vec![7; 32], vec![8; 32], vec![10; 32]]);
+    message.account_keys.extend([vec![7; 32], vec![8; 32], vec![10; 32]]);
     message.instructions.push(CompiledInstruction {
         program_id_index: 4,
         accounts: vec![6, 5, 7, 0],
@@ -129,13 +124,8 @@ struct TemporaryDatabase {
 impl TemporaryDatabase {
     /// Initialize an isolated database and replace the default seeds with the requested test registry.
     fn new(mints: &[String]) -> Self {
-        let fixture = Self {
-            file: DatabaseFile::new(),
-        };
-        Database::connect(fixture.path())
-            .unwrap()
-            .initialize()
-            .unwrap();
+        let fixture = Self { file: DatabaseFile::new() };
+        Database::connect(fixture.path()).unwrap().initialize().unwrap();
         let connection = fixture.connection();
         connection.execute("DELETE FROM mints", []).unwrap();
         for address in mints {
@@ -174,19 +164,15 @@ impl TemporaryDatabase {
     /// Read the same persisted indexing checkpoint used when a worker is initialized.
     fn last_indexed_slot(&self, mint: &str) -> Option<u64> {
         self.connection()
-            .query_row(
-                "SELECT last_indexed_slot FROM mints WHERE address = ?1",
-                [mint],
-                |row| row.get(0),
-            )
+            .query_row("SELECT last_indexed_slot FROM mints WHERE address = ?1", [mint], |row| {
+                row.get(0)
+            })
             .unwrap()
     }
 
     /// Count stored rows independently of the decoder's returned records.
     fn transfer_count(&self) -> i64 {
-        self.connection()
-            .query_row("SELECT count(*) FROM transfers", [], |row| row.get(0))
-            .unwrap()
+        self.connection().query_row("SELECT count(*) FROM transfers", [], |row| row.get(0)).unwrap()
     }
 }
 
@@ -264,19 +250,14 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     assert_eq!(first.process_transaction(&update).unwrap(), 1);
     drop(first);
     let mut first = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(
-        subscription_request(&first.mint, first.last_indexed_slot).from_slot,
-        Some(0)
-    );
+    assert_eq!(subscription_request(&first.mint, first.last_indexed_slot).from_slot, Some(0));
     assert_eq!(first.process_transaction(&update).unwrap(), 1);
     assert_eq!(fixture.transfer_count(), 1);
     let stored: (String, String, String, String) = fixture
         .connection()
-        .query_row(
-            "SELECT mint, amount, source, destination FROM transfers",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
+        .query_row("SELECT mint, amount, source, destination FROM transfers", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
         .unwrap();
     assert_eq!(
         stored,
@@ -295,11 +276,9 @@ fn filters_multi_mint_transactions_and_deduplicates_inclusive_replay() {
     for address in [&mint, &other_mint] {
         let count: i64 = fixture
             .connection()
-            .query_row(
-                "SELECT count(*) FROM transfers WHERE mint = ?1",
-                [address],
-                |row| row.get(0),
-            )
+            .query_row("SELECT count(*) FROM transfers WHERE mint = ?1", [address], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(fixture.last_indexed_slot(address), Some(0));
@@ -408,19 +387,13 @@ fn missing_start_clamps_to_zero_and_saved_zero_is_replayed() {
     let mut indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 100).unwrap();
     assert_eq!(indexer.last_indexed_slot, 0);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(0));
-    assert_eq!(
-        subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot,
-        Some(0)
-    );
+    assert_eq!(subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot, Some(0));
     let mut update = transaction();
     update.slot = 0;
     indexer.process_transaction(&update).unwrap();
     let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 1_000).unwrap();
     assert_eq!(indexer.last_indexed_slot, 0);
-    assert_eq!(
-        subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot,
-        Some(0)
-    );
+    assert_eq!(subscription_request(&indexer.mint, indexer.last_indexed_slot).from_slot, Some(0));
 }
 
 /// A missing boundary uses the configured lookback once, regardless of later head or config changes.
@@ -433,17 +406,12 @@ fn default_lookback_is_persisted_once_without_marking_slots_processed() {
     let worker = init_worker(&cfg, fixture.mint(&mint), 500).unwrap();
     assert_eq!(worker.last_indexed_slot, 400);
     assert_eq!(fixture.last_indexed_slot(&mint), Some(400));
-    assert_eq!(
-        subscription_request(&worker.mint, worker.last_indexed_slot).from_slot,
-        Some(400)
-    );
+    assert_eq!(subscription_request(&worker.mint, worker.last_indexed_slot).from_slot, Some(400));
     let first_slot: Option<u64> = fixture
         .connection()
-        .query_row(
-            "SELECT first_indexed_slot FROM mints WHERE address = ?1",
-            [&mint],
-            |row| row.get(0),
-        )
+        .query_row("SELECT first_indexed_slot FROM mints WHERE address = ?1", [&mint], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(first_slot, None);
 
@@ -495,10 +463,7 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     let fixture = TemporaryDatabase::new(std::slice::from_ref(&mint));
     fixture
         .connection()
-        .execute(
-            "UPDATE mints SET last_indexed_slot = 10 WHERE address = ?1",
-            [&mint],
-        )
+        .execute("UPDATE mints SET last_indexed_slot = 10 WHERE address = ?1", [&mint])
         .unwrap();
     let (endpoint, server) = crate::rpc::tests::serve(vec![
         serde_json::json!({ "result": [10] }),
@@ -508,18 +473,12 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     cfg.rpc_endpoint = endpoint;
     let worker = init_worker(&cfg, fixture.mint(&mint), 1_000).unwrap();
     let error = worker.run(false).await.unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        format!("mint {mint}: getBlock slot 10: null block result")
-    );
+    assert_eq!(error.to_string(), format!("mint {mint}: getBlock slot 10: null block result"));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
     assert_eq!(fixture.transfer_count(), 0);
     let requests = server.join().unwrap();
     assert_eq!(requests[0]["params"][0], 10);
-    assert_eq!(
-        requests[0]["params"][1],
-        1_000.min(10 + super::BACKFILL_PAGE_SLOTS - 1)
-    );
+    assert_eq!(requests[0]["params"][1], 1_000.min(10 + super::BACKFILL_PAGE_SLOTS - 1));
 }
 
 /// Worker initialization must not recreate deleted startup seed rows.
@@ -536,10 +495,7 @@ fn worker_open_does_not_seed_the_registry() {
         .unwrap();
 
     let indexer = init_worker(&config(fixture.path()), fixture.mint(&mint), 123).unwrap();
-    assert_eq!(
-        indexer.database.read_mints().unwrap(),
-        vec![indexer.mint.clone()]
-    );
+    assert_eq!(indexer.database.read_mints().unwrap(), vec![indexer.mint.clone()]);
 }
 
 /// Finalized slot notifications advance quiet mints without transfer rows or checkpoint regression.
@@ -655,10 +611,7 @@ fn mid_slot_restart_replays_committed_and_unprocessed_transactions() {
         .unwrap();
     assert_eq!(
         signatures,
-        [
-            bs58::encode([9; 64]).into_string(),
-            bs58::encode([8; 64]).into_string()
-        ]
+        [bs58::encode([9; 64]).into_string(), bs58::encode([8; 64]).into_string()]
     );
     assert_eq!(fixture.last_indexed_slot(&mint), Some(123));
 }

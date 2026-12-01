@@ -17,9 +17,7 @@ fn database_path_is_required_and_must_be_a_nonblank_file_path() {
             backfill_interval_default: Some(123),
             yaml: None,
         };
-        let result = layer
-            .validate()
-            .and_then(|()| Config::builder().layer(layer).load());
+        let result = layer.validate().and_then(|()| Config::builder().layer(layer).load());
         assert!(result.is_err());
     }
 }
