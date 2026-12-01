@@ -57,20 +57,18 @@ impl RpcClient {
 
     /// Fetch a finalized block and its complete transaction list.
     pub async fn get_block(&self, slot: u64) -> Result<UiConfirmedBlock> {
-        let block: Option<UiConfirmedBlock> = self
-            .request(
-                "getBlock",
-                json!([slot, {
-                    "commitment": "finalized",
-                    "encoding": "json",
-                    "transactionDetails": "full",
-                    "maxSupportedTransactionVersion": 1,
-                    "rewards": false
-                }]),
-            )
-            .await
-            .map_err(|error| format!("getBlock slot {slot}: {error}"))?;
-        block.ok_or_else(|| format!("getBlock slot {slot}: null block result").into())
+        self.request(
+            "getBlock",
+            json!([slot, {
+                "commitment": "finalized",
+                "encoding": "json",
+                "transactionDetails": "full",
+                "maxSupportedTransactionVersion": 1,
+                "rewards": false
+            }]),
+        )
+        .await
+        .map_err(|error| format!("getBlock slot {slot}: {error}").into())
     }
 
     /// Send a rate-limited JSON-RPC request and decode its result.
@@ -104,7 +102,7 @@ impl RpcClient {
             )
             .into());
         }
-        // A null result is valid; a missing result is not.
+
         let result = response
             .get_mut("result")
             .ok_or_else(|| format!("{method}: missing JSON-RPC result"))?

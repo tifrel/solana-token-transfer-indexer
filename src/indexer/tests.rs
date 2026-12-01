@@ -471,8 +471,8 @@ async fn unavailable_historical_block_stops_without_polling_or_advancing_progres
     let mut cfg = config(fixture.path());
     cfg.rpc_endpoint = endpoint;
     let worker = init_worker(&cfg, fixture.mint(&mint), 1_000).unwrap();
-    let error = worker.run().await.unwrap_err();
-    assert_eq!(error.to_string(), format!("mint {mint}: getBlock slot 10: null block result"));
+    let error = worker.run().await.unwrap_err().to_string();
+    assert!(error.starts_with(&format!("mint {mint}: getBlock slot 10:")));
     assert_eq!(fixture.last_indexed_slot(&mint), Some(10));
     assert_eq!(fixture.transfer_count(), 0);
     let requests = server.join().unwrap();

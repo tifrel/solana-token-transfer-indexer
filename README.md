@@ -35,8 +35,8 @@ Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh
    ```sh
    slot=$(solana slot --url devnet)
    sqlite3 -cmd ".read src/schema.sql" demo.sqlite "
-     INSERT INTO mints (address, name, decimals, standard, last_indexed_slot) VALUES
-       ('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'USDC', 6, 'spl', $slot)
+     INSERT INTO mints (address, name, decimals, standard, first_indexed_slot, last_indexed_slot) VALUES
+       ('4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU', 'USDC', 6, 'spl', $slot, $slot)
      ON CONFLICT(address) DO UPDATE SET last_indexed_slot = excluded.last_indexed_slot;"
    ```
 
@@ -64,8 +64,8 @@ Requires the Solana CLI and `sqlite3`. Run from the repository root with a fresh
 5. In the original shell, add devnet wrapped SOL:
 
    ```sh
-   sqlite3 demo.sqlite "INSERT INTO mints (address, name, decimals, standard, slot)
-     VALUES ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', $slot);"
+   sqlite3 demo.sqlite "INSERT INTO mints (address, name, decimals, standard, first_indexed_slot, last_indexed_slot)
+     VALUES ('So11111111111111111111111111111111111111112', 'WSOL', 9, 'spl', $slot, $slot);"
    ```
 
    The service polls the registry every five seconds. WSOL starts 300 slots back, backfills, then streams alongside USDC. Rows appear as matching finalized transfers are found. Stop the service and viewer with Ctrl-C.
