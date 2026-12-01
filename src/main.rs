@@ -19,7 +19,7 @@ use confique::Config as _;
 use database::Database;
 use rpc::RpcClient;
 
-/// Connection settings and optional diagnostic output, resolved before resource creation.
+/// Connection and indexing settings, resolved before resource creation.
 #[derive(confique::Config)]
 struct Config {
     #[config(env = "HELIUS_API_KEY")]
@@ -41,8 +41,6 @@ struct Config {
     backfill_threshold: u64,
     #[config(env = "BACKFILL_INTERVAL_DEFAULT")]
     backfill_interval_default: u64,
-    #[config(env = "YAML", default = false)]
-    yaml: bool,
 }
 
 /// Load local settings without overriding values already supplied by the environment.
@@ -59,7 +57,7 @@ fn get_config() -> Result<Config> {
 async fn init(cfg: &Config) -> Result<(Database, u64, RpcClient)> {
     let database = Database::connect(&cfg.database_path)?;
     database.initialize()?;
-    let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
+    let rpc = RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps)?;
     let head_slot = rpc.get_slot().await?;
     Ok((database, head_slot, rpc))
 }

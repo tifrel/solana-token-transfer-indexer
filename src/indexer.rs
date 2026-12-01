@@ -167,7 +167,7 @@ impl MintIndexerWorker {
     }
 
     /// Catch up the mint's history, then index finalized transfers as they arrive.
-    pub async fn run(mut self, yaml: bool) -> crate::Result<()> {
+    pub async fn run(mut self) -> crate::Result<()> {
         self.backfill().await.map_err(|error| format!("mint {}: {error}", self.mint.address))?;
         eprintln!("{}: streaming from slot {}", self.mint.name, self.last_indexed_slot);
         let mut stream = subscribe(
@@ -177,14 +177,8 @@ impl MintIndexerWorker {
         .0
         .boxed();
         while let Some(update) = stream.next().await {
-            tokio::task::block_in_place(|| {
-                let update = update?;
-                if yaml {
-                    println!("{update:#?}");
-                }
-                self.handle_update(update)
-            })
-            .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
+            tokio::task::block_in_place(|| self.handle_update(update?))
+                .map_err(|error| format!("mint {}: {error}", self.mint.address))?;
         }
         Err(format!("mint {}: LaserStream subscription ended", self.mint.address).into())
     }

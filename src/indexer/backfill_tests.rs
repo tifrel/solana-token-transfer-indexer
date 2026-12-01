@@ -407,7 +407,7 @@ async fn live_last_30_seconds_matches_laserstream() -> crate::Result<()> {
     if !cfg.rpc_endpoint.contains("devnet") || !cfg.laserstream_endpoint.contains("devnet") {
         return Err("this small live check requires devnet HTTP and LaserStream endpoints".into());
     }
-    let rpc = crate::rpc::RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml)?;
+    let rpc = crate::rpc::RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps)?;
     let end = rpc.get_slot().await?;
     let start = end.saturating_sub(74);
     let mint = "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU".to_owned();

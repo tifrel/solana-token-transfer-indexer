@@ -22,12 +22,11 @@ pub struct RpcClient {
     client: Client,
     endpoint: Url,
     request_interval: Duration,
-    yaml: bool,
 }
 
 impl RpcClient {
     /// Initialize an authenticated, rate-limited RPC client.
-    pub fn new(endpoint: &str, api_key: &str, max_rps: NonZeroU32, yaml: bool) -> Result<Self> {
+    pub fn new(endpoint: &str, api_key: &str, max_rps: NonZeroU32) -> Result<Self> {
         let mut endpoint = Url::parse(endpoint)?;
         if !matches!(endpoint.scheme(), "http" | "https") {
             return Err("RPC endpoint must use http or https".into());
@@ -43,7 +42,6 @@ impl RpcClient {
             client,
             endpoint,
             request_interval: Duration::from_secs_f64(1.0 / f64::from(max_rps.get())),
-            yaml,
         })
     }
 
@@ -99,9 +97,6 @@ impl RpcClient {
             .json()
             .await
             .map_err(http_error)?;
-        if self.yaml {
-            print!("---\n{}", serde_yaml_ng::to_string(&response)?);
-        }
         if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
             return Err(format!(
                 "{method}: JSON-RPC error {}: {}",

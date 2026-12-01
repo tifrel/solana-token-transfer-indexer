@@ -14,7 +14,6 @@ rusqlite = { version = "0.43.0", features = ["bundled", "fallible_uint"] }
 rusqlite-derive = "1.2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_yaml_ng = "0.10.0"
 solana-transaction = "5.1.0"
 solana-transaction-status-client-types = { version = "4.4.1", features = ["agave-unstable-api"] }
 spl-token-2022-interface = "3.1.2"

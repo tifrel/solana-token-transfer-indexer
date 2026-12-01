@@ -78,7 +78,7 @@ fn reconcile_workers(
         let address = mint.address.clone();
         match MintIndexerWorker::init(cfg, mint, head_slot, rpc) {
             Ok(worker) => {
-                active.insert(address, tasks.spawn(worker.run(cfg.yaml)));
+                active.insert(address, tasks.spawn(worker.run()));
             }
             Err(error) => eprintln!("Mint {address} initialization failed: {error}"),
         }

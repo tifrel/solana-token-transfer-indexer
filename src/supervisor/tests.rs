@@ -40,7 +40,7 @@ impl TestDatabase {
 
     fn rpc(&self) -> RpcClient {
         let cfg = self.config();
-        RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps, cfg.yaml).unwrap()
+        RpcClient::new(&cfg.rpc_endpoint, &cfg.api_key, cfg.max_rps).unwrap()
     }
 
     /// Use a deliberately invalid endpoint so scheduled test workers cannot contact a live service.
@@ -53,7 +53,6 @@ impl TestDatabase {
             database_path: self.file.path().to_owned(),
             backfill_threshold: 123,
             backfill_interval_default: 123,
-            yaml: false,
         }
     }
 }

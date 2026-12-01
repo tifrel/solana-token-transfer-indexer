@@ -15,7 +15,6 @@ fn database_path_is_required_and_must_be_a_nonblank_file_path() {
             database_path: path.map(str::to_owned),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         };
         let result = layer.validate().and_then(|()| Config::builder().layer(layer).load());
         assert!(result.is_err());
@@ -34,13 +33,11 @@ fn application_config_does_not_require_an_environment_mint() {
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         })
         .load()
         .unwrap();
     assert_eq!(config.database_path, "transfers.sqlite");
     assert_eq!(config.max_rps.get(), 10);
-    assert!(!config.yaml);
 }
 
 #[test]
@@ -54,7 +51,6 @@ fn helius_max_rps_can_be_explicitly_configured() {
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(123),
             backfill_interval_default: Some(123),
-            yaml: None,
         })
         .load()
         .unwrap();
@@ -92,7 +88,6 @@ async fn initialization_creates_storage_and_reads_finalized_head() {
         database_path: file.path().to_owned(),
         backfill_threshold: 123,
         backfill_interval_default: 123,
-        yaml: false,
     };
     let (database, head_slot, _rpc) = init(&cfg).await.unwrap();
     database.read_mints().unwrap();
@@ -113,7 +108,6 @@ fn backfill_slot_settings_are_required_without_implicit_defaults() {
                 database_path: Some("transfers.sqlite".into()),
                 backfill_threshold: threshold,
                 backfill_interval_default: interval,
-                yaml: None,
             })
             .load();
         assert!(result.is_err());
@@ -127,29 +121,9 @@ fn backfill_slot_settings_are_required_without_implicit_defaults() {
             database_path: Some("transfers.sqlite".into()),
             backfill_threshold: Some(0),
             backfill_interval_default: Some(0),
-            yaml: None,
         })
         .load()
         .unwrap();
     assert_eq!(cfg.backfill_threshold, 0);
     assert_eq!(cfg.backfill_interval_default, 0);
-}
-
-/// Raw input dumps are an explicit opt-in rather than the default logging format.
-#[test]
-fn yaml_output_can_be_explicitly_enabled() {
-    let config = Config::builder()
-        .layer(ConfigLayer {
-            api_key: Some("dummy-key".into()),
-            laserstream_endpoint: Some("https://example.invalid".into()),
-            rpc_endpoint: Some("https://example.invalid".into()),
-            database_path: Some("transfers.sqlite".into()),
-            backfill_threshold: Some(123),
-            backfill_interval_default: Some(123),
-            max_rps: None,
-            yaml: Some(true),
-        })
-        .load()
-        .unwrap();
-    assert!(config.yaml);
 }
